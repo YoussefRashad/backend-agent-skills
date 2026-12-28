@@ -1,8 +1,6 @@
 // Shared secret-path policy: grammar, validation, matcher and version contract. Zero dependencies beyond node:util.
 // Works when copied alone (installed as .ai/tools/security-policy.mjs by a later component).
 //
-// Plan: docs/plans/2026-10-16-project-setup-v3-rc1-c1.md sections 2.3 and 3, with PQ1 and the simplified PQ2.
-//
 // What this gets right that the v2 helpers did not:
 //   - One grammar for every consumer. v2 had two matchers that disagreed on `a**b` (one crossed `/`, one did not), so a
 //     pattern could hide a file from one tool and expose it to another. Here `**` is only ever a whole component.
@@ -10,7 +8,7 @@
 //     Comparison is JavaScript toLowerCase() on every host, wildcards counting code points after lowercasing.
 //   - Windows spellings of the same name. Per component, the prefix before the first ':' (an NTFS stream: `.env::$DATA`)
 //     and the component with trailing dots and spaces removed (`.env.`, `.env `), alone and combined, also count.
-//     Unicode case-fold and normalization aliases are accepted residual risks (PQ2) and deliberately not built.
+//     Unicode case-fold and normalization aliases are accepted residual risks and deliberately not built.
 //   - Invalid input never falls back to an empty or shipped policy, and a path is validated, never rewritten.
 //   - Matching is dynamic programming over code points, never a backtracking regular expression, so a hostile glob or
 //     path costs O(|glob| * |path|), not exponential time.
@@ -22,7 +20,7 @@ import { types } from 'node:util';
 export const POLICY_SCHEMA_VERSION = 2;
 
 // ---------------------------------------------------------------- errors ----
-// Plan 3.5: exact codes and messages. Messages never carry rejected paths, globs, metadata or raw JSON.
+// Exact codes and messages. Messages never carry rejected paths, globs, metadata or raw JSON.
 const SUFFIX = {
   POLICY_TEXT: () => 'policy text must be a string',
   POLICY_JSON: () => 'policy text must be valid JSON',
@@ -109,19 +107,19 @@ function cloneJson(value, ancestors) {
 }
 
 // ---------------------------------------------------------------- grammar ----
-// Plan 3.2. Unsupported: brackets, braces, any backslash, a leading "!", "~/" or ":(", and an extglob opener anywhere.
+// Unsupported: brackets, braces, any backslash, a leading "!", "~/" or ":(", and an extglob opener anywhere.
 const UNSUPPORTED = /[[\]{}\\]|[?*+@!]\(/;
 const DRIVE = /^[A-Za-z]:/;
 const ANY_PREFIX = '**/';
 
 const unsupportedSyntax = (g) => UNSUPPORTED.test(g) || g.startsWith('!') || g.startsWith('~/') || g.startsWith(':(');
-// PQ1: `**` only as a whole component. Any component holding `**` that is not exactly `**` (a**b, x**, ***) fails.
+// `**` only as a whole component. Any component holding `**` that is not exactly `**` (a**b, x**, ***) fails.
 const badGlobstar = (g) => g.split('/').some((c) => c.includes('**') && c !== '**');
 const badComponents = (s) => s.split('/').some((c) => c === '' || c === '.' || c === '..');
 const badGlobPath = (g) => g.includes('\u0000') || g.startsWith('/') || DRIVE.test(g) || badComponents(g);
 
 /**
- * Plan 3.5 entry order: object, glob, anchor, syntax, PQ1, structure, legacy conflict, anchor prefix.
+ * The entry order: object, glob, anchor, syntax, globstar, structure, legacy conflict, anchor prefix.
  * `entry` is already a validated JSON copy. Returns { anchor, glob } with the glob in its original spelling.
  */
 function checkEntry(entry, location, legacy) {
@@ -151,7 +149,7 @@ function readEntry(entry) {
 const entryKey = (anchor, glob) => JSON.stringify([anchor, glob.toLowerCase()]);
 
 // --------------------------------------------------------------- reading ----
-/** Validates a whole schema-1 or schema-2 policy (plan 3.1, 3.4, 3.5) and returns a detached snapshot. Never writes. */
+/** Validates a whole schema-1 or schema-2 policy and returns a detached snapshot. Never writes. */
 export function readSecurityPolicy(value) {
   if (!isPlainObject(value)) throw policyError('POLICY_ROOT');
   const policy = cloneJson(value, new Set());
@@ -186,9 +184,13 @@ export function readSecurityPolicy(value) {
   return { sourceSchema, policy, effectivePatterns };
 }
 
-/** Parses policy text (at most one initial BOM) and reads it. A parse error never echoes the text or the parser. */
+/**
+ * Parses policy text (at most one initial BOM) and reads it. U+FFFD marks bytes that were not UTF-8, which would change a
+ * pattern silently. A parse error never echoes the text or the parser.
+ */
 export function parseSecurityPolicy(text) {
   if (typeof text !== 'string') throw policyError('POLICY_TEXT');
+  if (text.includes('\ufffd')) throw policyError('POLICY_JSON');
   const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   let value;
   let parsed = false;
@@ -204,7 +206,7 @@ export function policyEntryKey(entry) {
 }
 
 // ------------------------------------------------------------ path checks ----
-/** Plan 3.6: structural checks only. Returns the original string unchanged: no trim, case or Unicode change. */
+/** Structural checks only. Returns the original string unchanged: no trim, case or Unicode change. */
 export function validateRepoPath(value) {
   if (typeof value !== 'string' || value === '') throw policyError('POLICY_PATH_TYPE');
   if (value.includes('\u0000')) throw policyError('POLICY_PATH_NUL');
@@ -226,7 +228,7 @@ function trimDotsAndSpaces(s) {
   return s.slice(0, end);
 }
 
-// PQ2 aliases of one (lowercase) component: itself, the nonempty prefix before the first ':', and both with trailing
+// The aliases of one (lowercase) component: itself, the nonempty prefix before the first ':', and both with trailing
 // ASCII dots and spaces removed. An emptied alternative keeps the component's position; a component is never removed.
 function alternatives(component) {
   const out = [component];
@@ -346,8 +348,8 @@ function globsOverlap(a, b) {
 }
 
 /**
- * true if and only if some alias form of the left glob and some alias form of the right glob match a common path
- * (C1-P4-1). Both entries are validated first, left then right. No permission-expression normalization and no
+ * true if and only if some alias form of the left glob and some alias form of the right glob match a common path.
+ * Both entries are validated first, left then right. No permission-expression normalization and no
  * directory-prefix comparison: root `a/**` and root `a` do not overlap here.
  */
 export function policyEntriesMayOverlap(left, right) {

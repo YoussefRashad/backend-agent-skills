@@ -1,5 +1,178 @@
 # Changelog
 
+## 4.0.0
+
+The slim release: the same protections, about half the instruction text, one test suite in CI. 3.3.0
+was never released; what remains of it is listed last.
+
+Breaking
+
+- Manifest schema 2 is refused with an instruction to upgrade with 3.2.0 first (detect mode
+  `unsupported`). Files of version 1 without a manifest are adopted as user content.
+- A policy update only adds the missing shipped entries. `merge-claude-settings.mjs --run-id <id>` stages the policy, the
+  denies and their records in one call; nobody chooses per entry. The owner removes an entry by hand.
+- Prepare, both reviews and commit compute the update again and refuse any other policy, managed deny list, record or
+  Codex snippet hash (`MIGRATION_OUTPUT_MISMATCH`). No approval bypasses it.
+- A run with policy choices or a prepared policy change from an older version is refused (`APPLY_RUN_OLDER`). Finish it or
+  clean it up with that version.
+- `install.mjs` refuses unknown commands and flags; `--help` prints the usage and changes nothing.
+- Installer backups live beside the skills directory, in `project-setup-backups/`. Rollback still reads
+  the old location. It refuses a backup with a link or a damaged `.meta.json`, also with
+  `--accept-unverified-backup`.
+- A project that a newer version set up, or whose recorded version is unreadable, is refused: detect mode
+  `unsupported`, `APPLY_SKILL_OLDER` in `diff` before prepare and in `prepare`.
+- `diff` before prepare and `prepare` refuse a skill whose own `VERSION` is not a version (`APPLY_SKILL_VERSION`).
+- `review-diff` prints a second header line, `# omitted-protected=<N>`. The agents refuse an artifact without it.
+
+Removed
+
+- The version 1 and 2 migrations with their snapshots, the doctor, the agent baseline check and the
+  release ZIP builder.
+- The staged-task and incident passes of the canonical reviewer. They are an optional file now.
+- The commands of `migrate-security-paths.mjs` with their choices per entry, the file `security-decisions.json` and the
+  prior baselines. The file is a module now.
+- The old test gates and the reconstructed views of earlier releases.
+- `--allow-file` and `--retire-allow-file` of the settings merge: both are a usage error now. Setup neither adds nor
+  removes a shared allow; the owner removes one by hand. Recorded allows and omissions stay valid.
+- `scripts/secret-scan.mjs`, the optional gitleaks scan, and the gitleaks version in detect.
+- New pointer documents on backend-standards projects. Installed pointers are kept.
+- The raw-Git hook with its two guard files and its self-test, and `--hooks-only` of the settings merge. Setup leaves
+  an installed hook and its files unchanged; detect lists the files (`ai.retiredTools`).
+- The canary (`scripts/canary.mjs`). Setup does not verify the isolation of secret reads at run time.
+- Merging user text into a managed block. For an edited or unrecorded block the choice is keep or take new.
+
+Changed
+
+- Agents no longer narrow an oversized read on their own: they stop and report the refused scope.
+- Repository content never goes to an external review service, connector or remote tool.
+- SKILL.md, the references, both root templates and both canonical agents are shorter. Each agent
+  carries its own git-safe rules.
+- The policy needs `--approve-user-content` only when it changes and was edited, or when nothing records what setup
+  installed. An unedited one keeps its schema and ownership.
+- A recorded policy entry (`keys` ownership) or managed deny that the owner deleted is named and not added again.
+  Detect and validate warn about it (`policy-managed`); before, validate failed.
+- Every plan that writes the policy needs all four reviewed runtime tools.
+- Every installed wrapper that differs from the shipped one is shown, with keep, take new or merge.
+- `AGENTS.md` allows normal Git for diffs and history, without naming a protected path. When protected files are listed
+  in the Git history, or the check was incomplete, only git-safe may be used.
+- Detect lists the protected names that the reachable Git history ever added (`secrets.history`), or warns that the
+  check was incomplete.
+- The installer checks each target again right before it changes it, and unchanged targets before it
+  reports success. A failed run removes its partial files or names the ones it could not remove. It
+  reads no file body, apart from the install metadata, of a copy with an unexpected top-level entry, or
+  of an unversioned copy without consent.
+- Detect applies the secret-path policy to user-level files that lie inside the repository, for example
+  when `CODEX_HOME` or `CLAUDE_CONFIG_DIR` points there.
+- git-safe protects every `.env*` file and everything below a `.env*` directory, whatever the installed policy says.
+- New default secret patterns: files below `.env*` directories, `id_ecdsa*`, `id_dsa*`, `*.ppk`, `.netrc`, `_netrc`,
+  `.pgpass`, `.git-credentials`, `credentials.json`, `.kube/config` and `.docker/config.json`.
+- Omitted protected files are reported as a number, never by name: in the `review-diff` header, and on stderr by
+  `diff`, `show` and `log -p`. The reviewer then writes a qualified approval.
+- A tracked protected path still stops setup. The user may confirm for each path that it holds no secret; setup then
+  continues and reports the path as a gap.
+- Approved tool-neutral rules of a replaced or merged `reviewer` or `docs-sync` definition move to the
+  shared `*.project.md` file. A merged wrapper starts from the complete shipped one.
+- When an edited runtime member is kept, or a deleted one is not restored, the policy, the managed denies, both agents and their wrappers are not updated.
+- `apply.mjs diff` shows a unified line diff with three lines of context instead of whole files. A new
+  shipped file, and one that replaces an unedited shipped tool or agent (agents: from 3.2.0 on), is compared with its
+  source in the skill: only the differences show, with the source, the versions and the hash of the written file.
+- The `security` lists and the long managed lists in `apply.mjs diff` show what changes, and counts for the rest.
+- The canonical agents hold no project name and are copied byte for byte.
+- A settings draft that changes `permissions.allow` or adds a `!` exception to `permissions.deny` always needs
+  `--approve-user-content`, also in a new file. So does a new settings file whose draft is not valid JSON.
+- So does a draft that repeats an installed entry of `permissions.deny`: after an overlapping exception, the repeat cancels it.
+- The settings merge recognizes every spelling of a `!` deny exception that prepare does: with white space before the
+  `!`, before the tool, or with the `!` in front of the tool. A rule is reported as carved only by a later exception for
+  the same tool whose path may overlap.
+- The Claude wrappers ask for literal Bash commands: Claude Code can refuse one with a variable or a loop, which ended a
+  review without a verdict.
+- The Codex snippet says "project-setup" without a version. A recorded older hash is reported as stale until the
+  update is committed; the settings merge always requests the new one.
+- When the host cuts the output of `apply.mjs diff`, the agent reads the saved file completely or stops.
+- The minimum is Node 22 or 24, on Windows 22.23 or later. Detect and validate (`node-version`) warn about another
+  version; nothing is refused.
+- A `CLAUDE.md` that links to its sibling `AGENTS.md` stays a link; the `claude` block goes into
+  `AGENTS.md`.
+- Detect and the installer skip `.trash` when they look for other copies of the skill.
+- One suite, `npm run test:ps`, runs in CI on Linux and Windows.
+
+Fixed
+
+- A long or failed Git listing is an error (for the history listing of detect a warning). Before, about 1 MiB of ignored names hid secret files from
+  detect without a warning. The first unstaged file and both names of a rename now count as uncommitted.
+- Input files are checked against the shipped and the installed policy. The manifest and the policy are
+  never read through a link, and other files only when the link stays inside the repository.
+- A write to a file with an edited, unrecorded or removed managed block needs `--approve-user-content`.
+  Before, only text outside the blocks was checked.
+- `apply.mjs diff` masks every `env` value of `.claude/settings.json` and refuses settings that are not
+  valid JSON. The settings merge and `validate.mjs` no longer quote such a file in their messages.
+- A prepared plan whose action and recorded target state disagree is refused as invalid.
+- A manifest record with a malformed `blocks` field is refused for every ownership. Setup never wrote one.
+- A new policy must be the shipped one.
+- git-safe printed files below a directory such as `.envs/`, because `**/.env*` matches the last name only.
+- An installed file or a draft that is not UTF-8 is refused (`APPLY_DIFF_TEXT`), also where lossy decoding made the
+  two look equal. An installed policy that is not UTF-8 gives `POLICY_JSON`.
+- Recreating a recorded file that was deleted needs `--approve-user-content`. A recorded policy that is missing is
+  refused (`APPLY_POLICY_MISSING`), whatever is approved. Validate and every other script that reads the policy fail too
+  (`POLICY_IO`, `ENV_POLICY_IO`) instead of using the shipped defaults; detect reports it as a warning.
+- Commit compares each file with the approved hash right before its backup. A changed file is not written (exit 5).
+- A metadata change of a control file that the policy protects is refused (`APPLY_SECRET_TARGET`) before it is read.
+- A manifest or policy that changed or disappeared after prepare is drift, reported before either is parsed or
+  another bound file is opened.
+- `apply.mjs diff` after prepare shows only bytes whose hash it compared. A target, draft or request file that changed
+  or disappeared is drift.
+- A policy that is not UTF-8 is refused by every reader, and `env-keys.mjs keys` checks the policy before it opens the
+  template.
+- The lock check reads the owner file without following a link and prints only its known fields.
+- `lock.mjs acquire` reads `VERSION` before it creates the lock (exit 3 when it cannot be read). A missing `VERSION`
+  gives `APPLY_SKILL_VERSION` in `prepare` and in `diff`.
+- With a `codexGlobScanMaxDepth` out of range, detect and validate report it beside the other policy rows.
+- `prepare` stops (exit 2) when it cannot read an existing `plan.json`, and does not overwrite it.
+- With a policy that cannot be used, detect names the cause first and says that the secret-path lists are unknown.
+- Drafts with `:` or a final dot or space in any part of the name are refused (`APPLY_PATH`).
+- A yes/no switch refuses a value: `--confirm-manual-resolution false` used to count as yes.
+- Writes are complete or fail. Commit verifies each backup and each written file. Replaced files keep
+  their permission bits; vault files are private where the system supports it.
+- No draft may target the run area or the lock, and an environment template that changed after the merge
+  is no longer overwritten (`APPLY_TEMPLATE_STALE` before prepare, `APPLY_DRIFT` after it).
+- The installer refuses protected file and directory names, and links in its source, before it hashes or
+  copies a tree. A linked matcher or policy is refused before it is loaded.
+- A name that starts with two dots, such as `..data`, counts as inside its directory in every check.
+- Detect does not read a configuration file through a link that leads out of the repository.
+- `validate.mjs` counts the files it really scanned and no longer reports a Codex snippet that was never
+  recorded.
+- `validate.mjs` no longer reports prose such as `Password: required, at least 12 characters.` as a secret, and no longer
+  requires a canonical prompt in Codex agents other than `reviewer` and `docs_sync`.
+- `validate.mjs` warns, and no longer fails, on `@` text in `CLAUDE.md` that is not a path, such as `@Injectable`.
+- Detect proposes `adopt` for a repository whose only AI configuration is Codex agents.
+- Managed blocks follow nested code fences, and `blocks.mjs upsert` refuses a block that an unclosed fence would hide.
+- Commit (exit 2) and rollback (exit 6) stop cleanly, before any change, when the lock cannot be refreshed.
+- `lock.mjs acquire` and `heartbeat` report a failed write as JSON (exit 2). A failed acquire tries to remove the lock it created.
+- `diff` and `prepare` report every coded error of the computed policy update, such as `RENDER_DEPTH`, without a stack trace.
+- Detect and validate no longer count the templates of a skill copy or backup, or the drafts of a run, as instruction files.
+- An `@` import in a `~~~` or longer code fence or in a block-level HTML comment no longer counts, and one after it does.
+- `validate.mjs` no longer reports `[REDACTED]`, `***`, `this.config.jwtSecret` or `configService.get(...)` as a secret.
+  A longer value that only starts like one is still reported.
+- `validate.mjs` also checks an `AGENTS.md` or `CLAUDE.md` in the repository root that Git ignores.
+- An `@` import in inline code with several backticks, or in a comment indented by up to three spaces, no longer counts.
+- A commit whose last journal save fails (exit 5) stays `partial`, so rollback works. Before, `status` could say `committed`.
+- Rollback also removes the empty directories of a new file whose write failed.
+- `lock.mjs` and `prepare` no longer fail when the system refuses the user name, as in the Codex sandbox on Windows.
+- In Codex on Windows the user runs the commit and rollback commands in their own terminal: a `.codex/` created in the
+  sandbox made Codex refuse every later command.
+- `AGENTS.md` links the project's existing documents, and setup looks there before it calls something unknown.
+
+Kept from the unreleased 3.3.0
+
+- An edited managed block that is kept gets no draft for its file and is reported as an incomplete
+  update.
+- The reviewer never assumes the default branch. A confirmed review base is recorded in
+  `.ai/agents/reviewer.project.md`.
+- AGENTS.md states major versions only. Living documents cite file and symbol, not line numbers, and
+  state no unverified counts.
+
+See RELEASE-NOTES-4.0.0.md.
+
 ## 3.2.0
 
 Fixes for findings 1 to 10 of the 3.1.0 live acceptance and the two 3.0.x reviewer residuals.

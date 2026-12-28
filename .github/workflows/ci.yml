@@ -1,7 +1,8 @@
 # CI for the skills repository itself.
 #
-# This repo ships no code, so there is nothing to lint or test — but two invariants it
-# states about itself were previously enforced by memory alone:
+# This repo ships no runtime code. Its templates cannot be linted or compiled here, and the
+# project-setup scripts have their own test job. Two invariants the repo states about itself
+# were previously enforced by memory alone:
 #
 #   1. "Keep the source templates prettier-clean against the canonical .prettierrc."
 #      An unformatted template means every new project starts with a failing
@@ -45,3 +46,18 @@ jobs:
         env:
           BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || '' }}
         run: node scripts/check-versions.mjs
+
+  project-setup-tests:
+    name: project-setup tests
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm run test:ps

@@ -5,14 +5,15 @@ What a change to this repository must carry. Inferred from the existing conventi
 
 ## The one that is easiest to forget
 
-**Any change under `*/templates/` or `*/references/` MUST bump that skill's
-`templates/version.json`.**
+**Any change under `templates/` or `references/` of `backend-standards` or `toolchain-config`
+MUST bump that skill's `templates/version.json`.**
 
 Propagation is pull-based (`ADR-002`): nothing is pushed to a project, so the stamp is
 the only way anyone can tell a stale project from a current one. A stamp that does not
 move is worse than none — it asserts currency that was never checked.
 
-`npm run check:versions` enforces it; CI runs it with `BASE_REF` on every PR.
+`npm run check:versions` enforces it for these two skills; CI runs it with `BASE_REF` on every PR.
+`project-setup` is versioned by `project-setup/VERSION` and its changelog, which no guard checks.
 
 | Bump      | When                                                                                                                                             |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |

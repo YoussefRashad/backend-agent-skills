@@ -61,14 +61,17 @@ flowchart TD
 
 ## `project-setup`
 
-- **When:** set up or migrate a backend repo for Claude Code and Codex (fresh, v1, hand-written, or
-  update). Shared `AGENTS.md`, `CLAUDE.md` importing it, shared `reviewer`/`docs-sync` agents.
+- **When:** set up or update a backend repo for Claude Code and Codex (new, hand-written files, or
+  an earlier 3.x setup). Shared `AGENTS.md`, `CLAUDE.md` importing it, shared
+  `reviewer`/`docs-sync` agents.
 - **How it runs:** Phase 0 discovery, then a hard stop; drafts only; you approve the diff by its
   plan hash; `commit` applies exactly that plan, with backups and a verified rollback. Its rule is
   to never read secrets, but the secret-path controls are tool-level, not an OS security boundary:
-  keep real secrets out of development working trees. Details and known limitations:
-  `project-setup/README.md`, `project-setup/RELEASE-NOTES-3.0.0-rc.1.md` (3.0.0-rc.1 is a release
-  candidate; host measurements are still pending).
+  keep real secrets out of development working trees.
+- **Start at the repository root.** A session started below it can miss the deny rules and the shared
+  rules.
+- **Older setups:** a project with manifest schema 2 is refused; upgrade it with 3.2.0 first.
+  Details: `project-setup/README.md` and `project-setup/RELEASE-NOTES-4.0.0.md`.
 
 ## `pr-review` — per-PR gate
 

@@ -16,11 +16,11 @@ backend-agent-skills/
 ├── toolchain-config/           skill 2 — the canonical ESLint/Prettier/tsconfig baseline
 │   ├── SKILL.md                diff-and-ask workflow
 │   └── templates/              eslint · prettier · tsconfig · husky · security-scan
-├── project-setup/              skill 3 — shared Claude Code + Codex agent scaffolding (3.2.0)
+├── project-setup/              skill 3 — shared Claude Code + Codex agent scaffolding (4.0.0)
 ├── pr-review/SKILL.md          skill 4 — per-PR multi-lane review (general-purpose)
 ├── audit/SKILL.md              skill 5 — full-codebase safety net (general-purpose)
 ├── scripts/check-versions.mjs  version-stamp guard (run by `npm run check` and CI)
-├── .github/workflows/ci.yml    format check + stamp guard for THIS repo
+├── .github/workflows/ci.yml    format check, stamp guard and project-setup tests
 └── LICENSE                     MIT
 ```
 
@@ -31,27 +31,23 @@ it does not apply to any of them, and none carries a `templates/version.json`. T
 skills" in `backend-standards/SKILL.md`.
 
 `pr-review` and `audit` are single `SKILL.md` files. `project-setup` is a versioned release
-(`project-setup/VERSION` is `3.2.0`) with its own layout: `SKILL.md`,
-`references/`, `assets/`, `data/`, `scripts/`, `install/` (installer and local release builder),
-`tests/`, `evals/`, `README.md`, `CHANGELOG.md` and release notes. Its test suite and its
-`scripts/check-agent-baselines.mjs` pin SHA-256 digests of several of its files, so it is excluded
-from Prettier (`.prettierignore`) — do not edit it as a side effect of other work.
-The rc.4 host measurements completed with two recorded residuals. Dated observations and
-remaining platform limitations are in project-setup/RELEASE-NOTES-3.0.0.md.
+(`project-setup/VERSION` is `4.0.0`) with its own layout: `SKILL.md`,
+`references/`, `assets/`, `data/`, `scripts/`, `install/` (installer), `tests/`, `evals/`,
+`README.md`, `CHANGELOG.md` and release notes. It is excluded from Prettier (`.prettierignore`)
+because it ships its files as they are and installed projects are compared with them — do not edit
+it as a side effect of other work.
 
-Since 3.1.0, on a project with backend-standards provenance, `project-setup` treats
-`.ai/standards/03-project-architecture.md` as the documentation source of truth and emits pointer
-documents (`project-setup/references/docs-generation.md`). Its standalone gates are
-`tests/bs-doc-map.test.mjs`, `tests/release-3.1.test.mjs` and `tests/c18.test.mjs`; the live
-acceptance (`tests/live/BS-DOC-MAP-ACCEPTANCE.md`, helper `tests/live/bs-doc-map.mjs`) was measured
-on both hosts from 2026-11-14 to 2026-11-22 with a narrower claim than full cross-host
-compatibility, see project-setup/RELEASE-NOTES-3.1.0.md.
+It has one test suite, `npm run test:ps`, which CI runs on Linux and Windows with Node 22 and 24.
+`project-setup/tests/mutate.mjs` (breaks 186 protections in throwaway copies) and the live
+measurement `project-setup/tests/live/root-start.md` are run by hand. The suite also caps the size
+of the instruction files (68,000 bytes in all for a plain run, and an own limit for each of the other
+files listed in `budgets.test.mjs`) and of `tests/` (1,000,000 bytes in all; 15,000 lines of specs and
+helpers), so a longer text or a new test can fail it. What was measured on a real host, and what
+was not, is in `project-setup/RELEASE-NOTES-4.0.0.md`.
 
-From 3.2.0 the standalone gates are `tests/release-3.2.0.test.mjs`, `tests/v320.test.mjs` and
-`tests/bs-doc-map.test.mjs`. The historical gates (`tests/release-3.1.test.mjs`,
-`tests/c18.test.mjs` and the strict gate `tests/accept-rc1.mjs`) run only in the reconstructed
-3.1.0 view built by `tests/run-310-view.mjs`; CI runs none of them. The 3.2.0 changes were measured on
-one Windows host on 2026-11-24 with a recorded unmeasured remainder, see project-setup/RELEASE-NOTES-3.2.0.md.
+It supports manifest schema 3 only (`ADR-007`). On a project with backend-standards provenance it
+treats `.ai/standards/03-project-architecture.md` as the documentation source of truth
+(`project-setup/references/backend-standards.md`).
 
 ## `backend-standards/`
 

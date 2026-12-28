@@ -6,14 +6,15 @@ technology or setting recorded here without raising it first.
 Each ADR cites where the decision is established in the repository. Nothing here was
 inferred from the presence of a dependency — the bar is an explicit, argued decision.
 
-| ADR                                                 | Decision                                                     | Decided                |
-| --------------------------------------------------- | ------------------------------------------------------------ | ---------------------- |
-| [001](ADR-001-two-skills-not-one.md)                | Split the standards and the toolchain into two skills        | —                      |
-| [002](ADR-002-pull-based-propagation.md)            | Propagate by pull, and stamp every project                   | —                      |
-| [003](ADR-003-source-templates-not-descriptions.md) | Ship real source files, not descriptions                     | —                      |
-| [004](ADR-004-no-decimal-library.md)                | Money arithmetic with zero dependencies                      | maintainer, 2026-09-20 |
-| [005](ADR-005-forbid-non-whitelisted-off.md)        | Strip unknown request fields silently                        | maintainer, 2026-09-20 |
-| [006](ADR-006-class-b-c-logging-posture.md)         | Redact credentials and personal data in every log by default | maintainer, 2026-09-20 |
+| ADR                                                 | Decision                                                                                                                | Decided                |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| [001](ADR-001-two-skills-not-one.md)                | Split the standards and the toolchain into two skills                                                                   | —                      |
+| [002](ADR-002-pull-based-propagation.md)            | Propagate by pull, and stamp every project                                                                              | —                      |
+| [003](ADR-003-source-templates-not-descriptions.md) | Ship real source files, not descriptions                                                                                | —                      |
+| [004](ADR-004-no-decimal-library.md)                | Money arithmetic with zero dependencies                                                                                 | maintainer, 2026-09-20 |
+| [005](ADR-005-forbid-non-whitelisted-off.md)        | Strip unknown request fields silently                                                                                   | maintainer, 2026-09-20 |
+| [006](ADR-006-class-b-c-logging-posture.md)         | Redact credentials and personal data in every log by default                                                            | maintainer, 2026-09-20 |
+| [007](ADR-007-current-manifest-schema-only.md)      | project-setup supports only the current manifest schema; older installs upgrade through the last release that knew them | maintainer, 2026-12-26 |
 
 ## Owner and escalation
 

@@ -1,7 +1,7 @@
 # ADR-{{NNN}}: {{DECISION}}
 
 - Status: Accepted | Unknown | Superseded by ADR-{{MMM}}
-- Evidence: {{WHERE_THIS_IS_ESTABLISHED}}  <!-- required; no evidence, no ADR -->
+- Evidence: {{WHERE_THIS_IS_ESTABLISHED}}  <!-- required; no evidence, no ADR. Cite file and symbol, never a line number -->
 
 ## Context
 {{VERIFIED_CONTEXT}}

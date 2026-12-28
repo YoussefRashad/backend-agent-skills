@@ -54,9 +54,9 @@ export function checkClaudeSettings(s) {
 const MANIFEST_ERROR_CODES = new Set(['MANIFEST_INVALID', 'MANIFEST_SCHEMA']);
 
 /**
- * Structural check of .ai/manifest.json through the shared reader (scripts/ownership.mjs): [] for a valid schema-2 or
- * schema-3 manifest, otherwise the reader's issues. A valid schema 2 is migration input, not a failure; validate.mjs
- * reports it as needing an update. An unrelated exception is rethrown, never turned into an issue.
+ * Structural check of .ai/manifest.json through the shared reader (scripts/ownership.mjs): [] for a valid schema-3
+ * manifest, otherwise the reader's issues. For schema 2 the one issue is the instruction to upgrade with 3.2.0 first.
+ * An unrelated exception is rethrown, never turned into an issue.
  */
 export function checkManifest(m) {
   try {
@@ -68,7 +68,7 @@ export function checkManifest(m) {
   return [];
 }
 
-// Plan docs/plans/2026-10-16-project-setup-v3-rc1-c1.md section 2.4: exactly the 20 reader error codes. Classification
+// Exactly the 20 reader error codes. Classification
 // is by an own code from this list, never by the message or a broad POLICY_ prefix, so an unrelated failure is rethrown.
 const POLICY_ERROR_CODES = new Set([
   'POLICY_TEXT', 'POLICY_JSON', 'POLICY_ROOT', 'POLICY_VALUE', 'POLICY_SCHEMA', 'POLICY_PATTERNS', 'POLICY_PROJECT_PATTERNS',

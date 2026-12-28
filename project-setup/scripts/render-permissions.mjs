@@ -1,22 +1,20 @@
 #!/usr/bin/env node
 // Renders every secret-path control from ONE effective policy so Claude, Git and Codex can never drift.
 //
-// Plan: docs/plans/2026-10-18-project-setup-v3-rc1-c3.md sections 2.4, 3.3 and 3.12. Importing this module only defines
+// Importing this module only defines
 // it; the CLI runs only when the file is the entry point.
 //
 // Usage: node render-permissions.mjs [json|codex-snippet|pathspec] [--project <root>]
 //   json (default) -> { ok, source, claude: {...}, gitPathspecExcludes: [...], codexSnippet }
 //   codex-snippet  -> the TOML snippet (for the user's config; never written by the skill)
 //   pathspec       -> the git pathspec excludes, one per line
-// --project renders the installed .ai/security-paths.json of that root; without it (or when the root has none) the
-// shipped defaults render. A present malformed policy fails with C1's error and never falls back to the defaults.
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+// --project renders the installed .ai/security-paths.json of that root; without it (or when the root has none and its
+// manifest records none) the shipped defaults render. A present malformed policy fails with the policy reader's error and a recorded but
+// missing one with POLICY_IO; neither falls back to the defaults.
 import { readSecurityPolicy } from '../assets/tools/security-policy.mjs';
-import { loadEffectivePolicy, ok } from './lib.mjs';
+import { isEntryPoint, loadEffectivePolicy, ok } from './lib.mjs';
 
-// Noise reduction, NOT a security boundary (rules match command text only; see references/claude.md).
+// Noise reduction, NOT a security boundary (rules match command text only; see references/claude-code.md).
 // Windows sessions may use the PowerShell tool, which Bash(...) rules do not cover.
 export const CLAUDE_COMMAND_DENY = Object.freeze([
   'Bash(rm -rf *)', 'Bash(git reset --hard*)', 'Bash(git clean *)', 'Bash(git push --force*)', 'Bash(git push -f*)',
@@ -31,7 +29,7 @@ const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 
 function codexSnippet(keys, depth) {
   const lines = [
-    '# --- project-setup v3: Codex deny-read profile -------------------------------------------',
+    '# --- project-setup: Codex deny-read profile -------------------------------------------',
     '# REVIEW before use. Paste into your USER config (%USERPROFILE%\\.codex\\config.toml or ~/.codex/config.toml).',
     '# The skill never writes this file.',
     '#',
@@ -41,14 +39,14 @@ function codexSnippet(keys, depth) {
     '#',
     '# WINDOWS: with the non-admin ("unelevated") sandbox, Codex 0.160.1 REFUSES TO START with this profile',
     '# ("cannot enforce deny-read restrictions directly; refusing to run unsandboxed"). Only use it with the',
-    '# admin-installed Windows sandbox or under WSL2, and verify with a canary run.',
+    '# admin-installed Windows sandbox or under WSL2. Setup does not verify that the profile is active.',
     '#',
     '# Deny-read globs are pre-expanded into a snapshot before the sandbox starts (Linux/WSL/native',
-    '# Windows). Files created later in the session may not be covered: verify with canary.mjs.',
+    '# Windows). Files created later in the session may not be covered.',
     'default_permissions = "project-setup"',
     '',
     '[permissions.project-setup]',
-    'description = "Workspace write with secret paths denied (project-setup v3)"',
+    'description = "Workspace write with secret paths denied (project-setup)"',
     'extends = ":workspace"',
     '',
     '[permissions.project-setup.filesystem]',
@@ -60,10 +58,10 @@ function codexSnippet(keys, depth) {
     '[permissions.project-setup.filesystem.":workspace_roots"]',
     ...keys.map((k) => `${k} = "deny"`),
     '',
-    '# Optional: OS-enforced read-only profile for the reviewer agent. Only after this exists AND a',
-    '# canary run passes, add `default_permissions = "project-setup-readonly"` to .codex/agents/reviewer.toml.',
+    '# Optional: OS-enforced read-only profile for the reviewer agent. Setup neither adds nor verifies it. After you',
+    '# have verified the profile, add `default_permissions = "project-setup-readonly"` to .codex/agents/reviewer.toml.',
     '[permissions.project-setup-readonly]',
-    'description = "Read-only with secret paths denied (project-setup v3 reviewer)"',
+    'description = "Read-only with secret paths denied (project-setup reviewer)"',
     'extends = ":read-only"',
     '',
     '[permissions.project-setup-readonly.filesystem]',
@@ -80,10 +78,10 @@ function codexSnippet(keys, depth) {
 }
 
 /**
- * Plan 3.3: one Read deny, one Git exclusion and one Codex key per effective identity, in effective order (managed before
- * project), each in the STORED spelling of its first source entry. Never C1's lowercase matching projection and never a
- * case companion: host case handling is pending R44/R74 evidence. Claude alone gets the leading "/" of a root anchor.
- * The policy is validated by C1 (its error propagates, nothing is partly rendered); no file is read.
+ * One Read deny, one Git exclusion and one Codex key per effective identity, in effective order (managed before
+ * project), each in the STORED spelling of its first source entry. Never the matcher's lowercase projection and never a
+ * case companion: there is no evidence yet of how the hosts handle case. Claude alone gets the leading "/" of a root anchor.
+ * The policy is validated by the policy reader (its error propagates, nothing is partly rendered); no file is read.
  */
 export function renderSecurityControls(policy) {
   const { policy: p, effectivePatterns } = readSecurityPolicy(policy);
@@ -111,7 +109,7 @@ function failF(code, error, exit) {
   process.exit(exit);
 }
 
-/** At most one subcommand and at most one --project with a nonempty value; anything else is RENDER_USAGE (plan 3.3). */
+/** At most one subcommand and at most one --project with a nonempty value; anything else is RENDER_USAGE. */
 function parseCli(argv) {
   const o = { sub: null, project: null };
   for (let i = 0; i < argv.length; i++) {
@@ -126,18 +124,7 @@ function parseCli(argv) {
   return o;
 }
 
-// The entry check compares resolved paths and, failing that, native real paths, so a launch through a junction
-// (tested) or, through realpath, an 8.3 short name (untested) still runs the CLI (an alternate launch path that
-// missed it would print nothing).
-function isEntryPoint() {
-  if (!process.argv[1]) return false;
-  const self = fileURLToPath(import.meta.url);
-  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-  if (fold(path.resolve(process.argv[1])) === fold(path.resolve(self))) return true;
-  try { return fold(fs.realpathSync.native(process.argv[1])) === fold(fs.realpathSync.native(self)); } catch { return false; }
-}
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   const o = parseCli(process.argv.slice(2));
   if (!o) failF('RENDER_USAGE', USAGE, 1);
   let loaded; let controls;

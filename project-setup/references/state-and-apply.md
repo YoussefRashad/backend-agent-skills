@@ -1,213 +1,132 @@
-# State, ownership, apply, and concurrency
+# State, ownership, policy changes and apply
 
-## Ownership model
+## Ownership
 
 | Ownership | Applies to | The skill may | On drift |
 |---|---|---|---|
-| `full` | Canonical `.ai/agents/reviewer.md`, `.ai/agents/docs-sync.md`, and wrappers | Regenerate when unchanged | Ask before replacing user edits |
-| `blocks` | Markdown and `#`-comment files with managed blocks: `AGENTS.md`, `CLAUDE.md`, `.gitignore` | Rewrite inside its blocks only | Per-block: unchanged / edited-by-user / removed-by-user |
-| `keys` | `.claude/settings.json`, `.ai/security-paths.json` | Append missing managed entries; record the approved managed list | Never removes or reorders without approval; reports conflicts |
-| `merged` | Living docs, `.env.example`, pre-existing files without markers | Targeted, reviewed edits | Not tracked |
+| `full` | canonical `.ai/agents/*.md`, `.ai/tools/*`, a wrapper or policy setup created | Regenerate when unchanged | Ask before replacing user edits |
+| `blocks` | `AGENTS.md`, `CLAUDE.md`, `.gitignore` | Rewrite inside its blocks only | Per block; prepare asks |
+| `keys` | `.claude/settings.json`, a policy recorded so by an older version | Append missing managed entries | Report; never remove or reorder without approval |
+| `merged` | living docs, `*.project.md`, an agent after an approved merge, `.env.example`, other pre-existing files without markers | Targeted, reviewed edits | Not tracked |
 
-The optional project extensions ".ai/agents/reviewer.project.md" and
-".ai/agents/docs-sync.project.md" use merged ownership. Their records contain no full-file
-regeneration hash. Routine setup MUST omit their drafts unless a project-rule change was
-requested, so project guidance cannot be regenerated as a canonical agent. Existing unowned
-content still needs its applicable approval. A changed file with prior ownership needs
-approval for an ownership transition; a matching hash is not proof of template-only content.
-Setup MUST review and commit ownership metadata with the existing transaction, so content
-and ownership cannot receive separate, unbound approvals.
+- A matching hash means only that the skill's region is as the skill left it: **no** permission to
+  rewrite the whole file, no proof of template-only content.
+- An unrecorded file without markers that existed before setup wrote it, also a wrapper or canonical
+  agent, becomes and stays `merged`. Not the settings or a file that gains managed
+  blocks: they take the ownership of their own row.
+- Broken block markers stop the run for that file. Markers do not nest and ids are unique.
+- An ownership transition or an omission change needs approval even when no byte changes, and
+  commits with the content.
+- Hashes ignore BOM, CRLF and the final newline. Written files keep their line endings.
 
-`.ai/security-paths.json` is `full` only when a fresh install (no installed policy) creates it from the shipped
-`data/secret-paths.json`. That record never permits replacing an installed policy with the shipped defaults. A rerun
-without a policy draft keeps the installed ownership record; a reviewed migration (`references/migration-v2.md`)
-records `keys` ownership whose managed metadata holds the managed `patterns`, never `projectPatterns`. When a
-policy is installed, `apply.mjs` refuses a policy draft that is invalid, lowers the schema, or drops an installed
-entry outside that workflow (`APPLY_POLICY_REGRESSION`, exit 3) in prepare, both reviews and commit;
-`--approve-user-content` does not bypass it.
+## No-draft rule
 
-A matching hash means "the skill's region is as the skill left it". It is **not** permission to rewrite the whole
-file: user content outside managed regions is never regenerated.
+Prepare asks **no** approval for an existing `merged` file without installed or recorded blocks, so no
+script protects it. Recreating a missing recorded file needs `--approve-user-content` (a name with a
+comma: restore by hand or defer). Setup MUST NOT stage a draft for a retained pointer
+document, a `*.project.md` extension or another explicitly preserved file unless the owner asked
+(approving a project rule, review base or optional pass is asking). Ordinary living documents and
+`TODO.md` are regenerated.
 
-Markers (`blocks.mjs`): no nesting, unique ids, every begin has an end, markers inside fenced code are ignored.
-Broken markers stop the run for that file.
+Build every draft from the file's current content, uncommitted changes included. Prepare flags those
+(`uncommittedUserChanges`): show them.
 
-JSON has no comments, so `.claude/settings.json` uses key-level ownership; the managed entry list is stored in the
-manifest. TOML wrappers are `full` files; the skill never merges into user TOML.
+## Policy changes
 
-Managed metadata is file-specific (`scripts/ownership.mjs`): the settings record holds exact permission strings per
-array (`permissions.allow`, `permissions.deny`), hook identities (event, matcher, command; options such as `timeout`
-are not identity) and `heldBack`; the policy record holds the complete `{ schema, patterns }` entries, every field kept.
-Approved omissions are stored in the record's `omissions` field, separately from `managed`, and match only the exact
-anchor and case-insensitive glob they name. New manifests are schema 3; a valid schema-2 manifest is migration input
-that detect and validate report as "needs update".
+Never copy the shipped defaults over an installed `.ai/security-paths.json`. One command stages the
+policy, the denies and their records. Stage the reviewed tool drafts before it, any other settings edit after it:
 
-Allow omissions identify exact permission strings. They are separate from managed ownership.
-Retiring an allow removes only its selected managed identity and records its omission in the
-same reviewed transaction. An already-absent allow uses an explicit metadata operation and
-still requires approval for `.claude/settings.json`. Unselected and user-owned rules remain.
-
-## Hashing
-
-Hashes are SHA-256 of normalised text (BOM stripped, CRLF→LF, trailing newline), so `core.autocrlf` on Windows does
-not register as a user edit. Apply preconditions use raw bytes. Written files keep the existing line-ending style.
-
-## Run lifecycle
-
-```
-lock acquire → apply init → drafts (agent + blocks.mjs + merge/env scripts)
-→ apply prepare: plan with, per file, the target's raw pre-hash and the draft's SHA-256;
-                 rejects outside-block / user-edited changes unless --approve-user-content names that file;
-                 prints planSha256
-→ user reviews `apply.mjs diff` (content and metadata operations) and approves planSha256
-→ apply commit --approved-plan <planSha256>:
-     1. plan hash, every draft hash, every target hash, manifest hash re-verified → exit 4, nothing written, on any change
-     2. per file: backup to vault → journal entry {preRawSha, expectedWriteSha, state "backed-up"}
-        → atomic write (temp + rename, retries on Windows locks) → state "applied" + writtenRawSha
-     3. manifest written last → journal committed
-→ validate → runtime verification → report → lock release → (user confirms) → cleanup
+```text
+node <SKILL_DIR>/scripts/merge-claude-settings.mjs --run-id <id>
 ```
 
-All run directories (`.ai`, `.ai/.run/<id>`, `drafts`, `vault`, `vault/backup` and every directory below it,
-`.ai/.setup.lock`, `.ai/.canary/<id>`) are resolved segment by segment **from the repository root, at the moment
-each read or write happens** (never from a previously resolved subdirectory, which could itself have been replaced):
-every existing segment must be a real directory (symlinks and Windows junctions are rejected), the final real path
-must be inside the repository, a linked leaf file is refused, and writes go through an exclusive temp file + rename
-(never through an existing link). `commit` also checks the whole run chain before its first write (exit 2).
+An update only adds missing shipped entries. The owner removes or adds an entry, or changes an
+omission, by hand in their own commit. Show the lists in the output:
 
-`ownership.json`, `managed-keys.json`, `omissions.json`, `manifest-metadata.json` and `transaction-inputs.json` (run
-dir) are validated at prepare and embedded in the plan with their hashes, so the approval covers manifest metadata too;
-commit uses only the embedded copy and aborts (exit 4) if any of them appeared, disappeared, or changed after prepare.
-The plan holds content operations and metadata operations separately; an explicit ownership, managed-list removal or
-reordering, or omission change needs `--approve-user-content <target>` even when the file's bytes are unchanged. One
-commit and one journal apply both, the manifest last, exactly as approved. Every bound input (targets, drafts, declared
-`transaction-inputs.json` consumers, the installed policy, the manifest) is rechecked before anything is written. Run
-ids are `[A-Za-z0-9][A-Za-z0-9._-]{3,63}` with no `..`.
+- `added`: the new entries.
+- `omitted`, `ownerDeleted`: recorded as omitted, or deleted by the owner; not added again. Say that a
+  path no other pattern covers is unprotected. A deletion is remembered only for a policy recorded as
+  `keys`; any other policy gets the entry again. The deny report has its own `ownerDeleted`.
+- `coveredByProject`: already in `projectPatterns`.
+- `edited: true`: the policy is not what setup recorded, or its baseline is unknown (edited `full`,
+  `merged`, unrecorded: every missing entry is added). A change needs `--approve-user-content`, only
+  after the owner approved.
 
-The gates select protected targets by exact spelling (`.ai/security-paths.json`, `.claude/settings.json`,
-`.ai/manifest.json` and every `.ai/tools/` runtime-unit target listed in the shipped catalog,
-`data/runtime-units.json`), so a draft target or declared input that is any other spelling of one of them is refused
-on every platform as `APPLY_PATH` (`unsafe path: <target>`, exit 3). Each path component is compared through its ASCII
-case fold, its prefix before the first `:` (an NTFS stream such as `::$DATA`) and both with trailing dots and spaces
-removed, so `.ai/SECURITY-PATHS.JSON`, `.ai/security-paths.json.` and `.ai/security-paths.json::$DATA` are all
-refused, while `.ai/security-paths.json.bak` is not; 8.3 short names are not modelled. If the catalog itself cannot be
-read, every spelling under `.ai/tools/` that is not already lowercase ASCII without a trailing dot, space or `:` is
-refused the same way. The refusal comes before any approval, in prepare, the unprepared review and, as a plan
-operation, the prepared review and commit; a prepared plan that declares such an input is invalid
-(`APPLY_PLAN_INVALID`, exit 1). The canonical spellings stay legal inputs, and a drafted canonical manifest keeps
-`APPLY_MANIFEST_DRAFT`. Before the policy gate judges an installed policy in the prepared review or at commit, it
-re-reads it and compares it with the bound hash; a change is `APPLY_DRIFT` (exit 4).
+`MIGRATION_DRAFT_CONFLICT` (a staged draft is not this output) and `MIGRATION_OUTPUT_MISMATCH` (the
+plan is not the computed update; no approval helps): start a new run.
 
-Stage policy and deny changes first, hooks second, and allow retirement last. Use
-`merge-claude-settings.mjs --run-id <id> --retire-allow-file <path>` with a selection file inside
-the project and outside setup draft and vault directories. Normal merge refuses a pending
-allow-omission request. Start a new run to amend a pending retirement selection.
+**Declining** the policy update, the settings change or replacing or restoring a tool: a fresh run
+without this command, the tool drafts and the agents and wrappers. Report an incomplete update.
 
-The selection file is a JSON array of exact strings, each a recorded managed allow or an existing allow omission of
-the INSTALLED manifest (a staged request never makes a rule eligible); `.ai/.run/<id>/retire-allows.json` is the
-recommended place. Staging patches only `ownership.json`, the `permissions.allow` field of `managed-keys.json` and of
-`omissions.json`, and the settings draft. A pending result can be repeated in the same run; a different result is
-`ALLOW_STAGE_CONFLICT`.
+### Exception conflicts
 
-Staging is not approval. Review both content and metadata with apply diff, prepare with the
-required path approvals, and approve the resulting plan hash. Metadata-only retirement leaves
-settings bytes unchanged. Rollback restores ownership and omissions through the same journal,
-subject to protection for later edits. An already-omitted identity is not restored on rerun.
+On `needsDecision: true` show the owner every conflict:
 
-Review drafts with the apply command. It renders target-versus-draft differences in-process
-without invoking Git, including during root discovery. The explicit project root is checked
-through the filesystem. Review does not acquire or refresh a lock, create directories, write
-a plan, or initialize a journal.
+- `overridesUserExceptions`: the managed deny would cancel a user exception, so it is held back.
+  `--override-user-exceptions` adds every such rule: only after the owner approved each affected
+  exception. To give up only some, the owner first removes those negations in their own commit.
+- `carvedBy`: a later user exception weakens an installed rule. The flag does not change it. Report
+  the owner's choice.
 
-```
-node <SKILL_DIR>/scripts/apply.mjs diff --project . --run-id <id>
-```
+Compare `security.deny` in both diffs with the answers. On a new or changed conflict stop, ask and restart.
 
-Before prepare, this is an unapproved preview. After prepare, the report identifies
-planSha256 and refuses changed inputs. Vault files appear only as key names and value
-classifications. Review metadata operations even when the affected file bytes are unchanged.
-Any changed input requires a new prepare and approval.
+### Project patterns
 
-If detect reports mode "invalid", repair or restore .ai/manifest.json before running prepare.
+Only the owner edits `projectPatterns`, in their own commit.
 
-The vault accepts only the root `.env.example` produced through the reviewed env-keys/apply
-flow. Agent drafts can never target a secret-pattern path.
+## Prepare, review, commit
 
-Review template changes only through apply's key names and value classifications. Never open
-vault files to inspect or repair them. Preserve the env-keys manual steps in the final report.
+- `ownership.json`, `managed-keys.json`, `omissions.json`, `manifest-metadata.json` and
+  `transaction-inputs.json` in the run directory are embedded in the plan with their hashes. Merge new
+  entries in; keep the others.
+- `transaction-inputs.json` lists unchanged files the change depends on: only unprotected paths in
+  setup's write scope.
+- `apply.mjs diff` never calls Git and writes nothing. Before prepare it is an unapproved preview;
+  then it names `planSha256` and refuses changed inputs. Settings `env` values are masked. Review
+  metadata operations even when no byte changes.
+- An entry whose note names a shipped source shows only the difference from it and replaces no user
+  text, except text added to the 3.2.0 project-name line that the note prints: check it.
+  Full texts: the installed file, the draft, that source.
+- A managed list that only grew shows its old count and the added entries. `count: 0` means the old list
+  was absent or empty, not that the entries are new. `managed-keys.json` or `plan.json` holds all.
+- Vault files show only key names and value classifications. Never open them. A staged template
+  that is not a merge of the installed bytes is refused (`APPLY_TEMPLATE_STALE`, exit 3): merge again.
+- Exit 3 only of `prepare` and of `diff` before it: `APPLY_SKILL_OLDER` (use the named version; if
+  unreadable, the owner restores the manifest).
+- Exit 3 also of a later `diff`: `APPLY_SKILL_VERSION` (install the skill again), `APPLY_POLICY_MISSING`
+  (`commit` too; the owner restores it), `APPLY_DIFF_TEXT` (not UTF-8: the owner repairs or defers the
+  file; never convert it), `POLICY_JSON` (the same for the installed policy).
+- `APPLY_PATH` refuses the run area, the lock, another case of the policy, settings, manifest or
+  runtime files, and a name part with `:` or a final dot or space.
+- A no-op run writes nothing, not even a manifest or journal. Commit still needs the lock.
 
-Failure handling:
+## Run states and recovery
 
-- Exit 5 (mid-apply failure): the journal lists what was applied. `apply.mjs rollback` undoes only this run's own
-  writes, in reverse order:
-  - on-disk hash = what the run wrote → restore the backup (or delete a file the run created);
-  - on-disk hash = the pre-run hash → nothing to undo (the write never landed);
-  - anything else → someone changed it afterwards: **skip**, keep the backup, report it.
-  Any skip makes the rollback incomplete: exit 6, `status.rollbackComplete: false`, and `cleanup` refuses until the
-  user resolves those files and passes `--confirm-manual-resolution`.
-- Crash or interruption: `lock.mjs status` shows the owner; `apply.mjs status --run-id <id>` shows the run `state`.
-  - `partial` or `rollback-incomplete`: recover that run first (`rollback`, repeated after the user resolves any
-    skipped files, or `cleanup --confirm-manual-resolution`), then retry with a NEW run id.
-  - `aborted-before-write` (journal created, nothing written): nothing to undo; retry with a NEW run id.
-  - `fresh` (interrupted before the journal was created, e.g. exit 2 or 4): the only case where `prepare` may be run
-    again with the same run id.
-  Never re-run `prepare`/`commit` on a run that has a journal; the lifecycle guard refuses it (exit 7).
-- The check-then-write window cannot be closed completely on a shared working tree. Lock + immediate re-check +
-  short apply narrows it; the real isolation for parallel work is separate git worktrees.
+A run writes at most once and its journal is never reset. `apply.mjs status --run-id <id>` shows:
 
-## Run lifecycle (one write per run)
+| State | What to do |
+|---|---|
+| `fresh` (no journal; also after exit 2 or 4) | Only here may the same run id prepare again, unless the restart rule applies |
+| `committed` | More changes: a new run id. Undo: `rollback` |
+| `partial` (exit 5), `rollback-in-progress` | `rollback` (it resumes); every other run is refused until resolved |
+| `rollback-incomplete` (exit 6) | Resolve the skipped files with the user, then `rollback` again |
+| `rolled-back`, `aborted-before-write` | Retry with a new run id |
 
-| State (`apply.mjs status`) | prepare / commit in this run | prepare / commit in another run |
-|---|---|---|
-| `fresh` (no journal; includes exit 2/4 aborts) | allowed | allowed |
-| `committed` | refused (exit 7) | allowed |
-| `partial` (exit 5) | refused | refused until resolved |
-| `rollback-incomplete` (exit 6) | refused | refused until resolved |
-| `rollback-in-progress` (rollback interrupted, or a file/journal write failed mid-way) | refused | refused until resolved |
-| `rolled-back` | refused | allowed |
-| `aborted-before-write` | refused | allowed |
+- Rollback undoes only this run's writes. A file changed afterwards, or a backup that does not
+  match its recorded hash, is left alone and reported. Never force old content over it.
+- Rollback needs that run's lock, which a finished run released (`references/report.md`, "Rollback").
+  If another run holds it, see "Lock and concurrency" first.
+- Roll back several runs newest first, and the project before the installed skill.
+- `cleanup` deletes the backups. It refuses an unresolved run; `--confirm-manual-resolution` is the
+  user's decision.
+- Journal lost: make a new reviewed run. Never edit manifest hashes by hand.
+- A leftover `<file>.ps-tmp-*` can be deleted.
 
-Rollback records `inProgress` in the journal **before its first change**, checkpoints after every restored file, and
-clears the flag only when it can record the final result. A crash, a failed rename/write/delete, or a failed journal
-write therefore leaves the run `rollback-in-progress` (never `committed`); running rollback again resumes, and the
-hash rules guarantee already-restored files are left alone. `cleanup` deletes a run's backups only when the run is
-`fresh`, `committed`, `rolled-back`, or `aborted-before-write`; anything else needs `--confirm-manual-resolution`.
-Known limitation: if the process is killed inside an atomic write, a `<file>.ps-tmp-*` temp file can remain next to
-the target; it is never renamed into place and can be deleted.
+## Lock and concurrency
 
-Resolution for `partial`: `rollback`. For `rollback-incomplete`: resolve the skipped files with the user and run
-`rollback` again (it re-evaluates only unresolved entries), or discard the run with
-`cleanup --confirm-manual-resolution`. The journal is never rewritten from scratch; a retry always uses a new run id,
-so every earlier run keeps its entries and backups until it is resolved or explicitly cleaned up.
-
-## Backup integrity
-
-Rollback restores a backup only if its bytes hash to the `preRawSha` recorded in the journal. Otherwise the target
-and the backup are left exactly as found, the entry is reported as skipped, and the rollback is incomplete.
-
-## Locks
-
-`.ai/.setup.lock/` is created with an atomic `mkdir`. Agents run the script as a short-lived child, so no PID
-or TTL can prove the owner is dead. A held lock is shown to the user (run id, host, agent, heartbeat). Breaking it
-requires the user's approval and `--confirm-run-id` matching the current owner, then `apply.mjs status` on the old
-run to detect a partial apply. If `owner.json` is missing, unreadable, or malformed, ownership is unknown: `release`
-and `apply` refuse (fail closed), and only `break --confirm-unknown-owner`, after the user confirms no run is active,
-removes the lock.
-
-## Concurrency between tools
-
-- One setup/update run per checkout at a time (the lock). Claude and Codex may each run the skill, not
-  simultaneously in the same checkout.
-- Parallel work belongs in separate worktrees; merge through git.
-- `docs-sync` edits living docs directly (they are `merged`) and must not touch wrappers, settings, or managed
-  blocks except where the code change makes a block wrong. Developers and implementation agents may update the
-  docs related to their change under the same rules.
-
-## Zero diff
-
-A genuine no-op has neither content writes nor metadata operations. Commit still requires
-this run's lock and rechecks the prepared inputs. It leaves project files, manifest bytes
-and lock bytes unchanged and creates no journal. An ownership, omission, snippet or schema
-change can be a metadata operation even when every content operation is unchanged.
-sourceCommit changes only when actual content or metadata work is committed. Nothing time-based is written into
-managed content.
+One setup run per checkout, with either tool; use worktrees for parallel work. Before you acquire the
+lock for a new run id, release the old one. No timeout proves an owner gone: show the user a
+held lock (`lock.mjs status`). Only after approval run `lock.mjs break --confirm-run-id <owner's id>`, then check that run with
+`apply.mjs status`. If the owner is unreadable, `release` and `apply` refuse; use
+`break --confirm-unknown-owner` only after the user confirms no run is active. So too for an
+old owner named `review` or an alias; `.ai/.run/review` stays.

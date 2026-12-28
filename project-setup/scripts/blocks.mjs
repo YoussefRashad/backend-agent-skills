@@ -15,10 +15,10 @@
 //        writes the merged result to .ai/.run/<run-id>/drafts/<repo-rel>; never touches the target.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
   parseArgs, repoRoot, safeResolve, normalizeText, normalizedHash, detectEol, toPosix, loadEffectivePolicy,
   loadSecretSpec, isSecretPath, readJsonFile, ok, fail, validateRunId, secureDir, writeInRepo, readInRepo, assertNotSecretInput,
+  controlFile, isEntryPoint,
 } from './lib.mjs';
 
 const MARKER = /^\s*(?:<!--\s*|#\s*)project-setup:(begin|end)\s+id=([A-Za-z0-9._-]+)\s*(?:-->)?\s*$/;
@@ -33,17 +33,47 @@ export function markers(id, style) {
     : [`# project-setup:begin id=${id}`, `# project-setup:end id=${id}`];
 }
 
+/** The characters that opened the code fence which is open after `line`, or null. `fence` is the same before it. */
+function fenceAfter(fence, line) {
+  if (!fence) return line.match(/^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}(?=[^`]*$)|~{3,})/)?.[1] ?? null; // also after list markers
+  const close = line.trim();
+  return close.length >= fence.length && close === fence[0].repeat(close.length) ? null : fence;
+}
+
+/** Markdown without fenced code, block-level HTML comments and inline code: only there does an @path import count. */
+export function activeText(text) {
+  const out = [];
+  let fence = null;
+  let comment = false;
+  for (let line of normalizeText(text).split('\n')) {
+    if (!comment) {
+      const inside = fence;
+      fence = fenceAfter(fence, line);
+      if (inside || fence) continue;
+    }
+    while (comment || /^ {0,3}<!--/.test(line)) {
+      const end = line.indexOf('-->');
+      comment = end === -1;
+      line = comment ? '' : line.slice(end + 3);
+      if (comment) break;
+    }
+    out.push(line.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g, '')); // a run of backticks closes only with an equal run
+  }
+  return out.join('\n');
+}
+
 export function parseBlocks(text) {
   const lines = normalizeText(text).split('\n');
   const blocks = [];
   const errors = [];
   const seen = new Set();
   let open = null;
-  let inFence = false;
+  let fence = null;
   lines.forEach((line, i) => {
     // Markers inside fenced code are documentation, not structure.
-    if (/^\s*(```|~~~)/.test(line)) { inFence = !inFence; return; }
-    if (inFence) return;
+    const inside = fence;
+    fence = fenceAfter(fence, line);
+    if (inside || fence) return;
     const m = line.match(MARKER);
     if (!m) return;
     const [, kind, id] = m;
@@ -108,36 +138,26 @@ export function upsertBlock(text, id, inner, style) {
   }
   let result = out.join('\n');
   if (!result.endsWith('\n')) result += '\n';
+  if (!parseBlocks(result).blocks.some((b) => b.id === id)) throw new Error(`block id=${id} would be hidden by an unclosed code fence; close the fence first`);
   return eol === '\r\n' ? result.replace(/\n/g, '\r\n') : result;
 }
 
 // ---------------------------------------------------------------- CLI ----
-// The entry check compares resolved paths and, failing that, native real paths, so a launch through a junction
-// (tested) or, through realpath, an 8.3 short name (untested) still runs the CLI (an alternate launch path that
-// missed it would print nothing).
-function isEntryPoint() {
-  if (!process.argv[1]) return false;
-  const self = fileURLToPath(import.meta.url);
-  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-  if (fold(path.resolve(process.argv[1])) === fold(path.resolve(self))) return true;
-  try { return fold(fs.realpathSync.native(process.argv[1])) === fold(fs.realpathSync.native(self)); } catch { return false; }
-}
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   const args = parseArgs(process.argv.slice(2));
   const cmd = args._[0];
   const root = repoRoot();
   if (!root) fail('not inside a git repository');
   if (!args.file || args.file === true) fail('--file is required');
   const spec = loadSecretSpec();
-  // The refusal set: the shipped defaults plus the effective project policy (plan C3 section 3.11, as apply's refusal
-  // set). A malformed installed policy fails closed with C1's error.
+  // The refusal set: the shipped defaults plus the effective project policy (as apply's refusal
+  // set). A malformed installed policy fails closed with the policy reader's error.
   let project;
   try { project = loadEffectivePolicy(root).policy; } catch (e) { if (!e.code) throw e; fail(e.message, e.code === 'POLICY_IO' ? 2 : 3); }
   const isSecret = (p) => isSecretPath(p, spec) || isSecretPath(p, project);
   const { abs, rel } = safeResolve(root, String(args.file));
   if (isSecret(rel)) fail(`refusing to read a secret-pattern path: ${rel}`);
-  // PQ2 / C1 follow-up: an existing regular file is also checked under its native real path, BEFORE its content is
+  // An existing regular file is also checked under its native real path, BEFORE its content is
   // opened, so a permitted spelling that resolves to a protected name (a hard link, an 8.3 or case alias) is refused.
   // A missing permitted target stays usable by upsert; link and junction refusal stays safeResolve's.
   let st = null;
@@ -158,8 +178,9 @@ if (isEntryPoint()) {
   } else if (cmd === 'hashes') {
     ok({ file: rel, ...blockHashes(current ?? '') });
   } else if (cmd === 'drift') {
-    const mpath = path.join(root, '.ai', 'manifest.json');
-    if (!fs.existsSync(mpath)) fail('no .ai/manifest.json; drift needs a v2 install');
+    let mpath;
+    try { mpath = controlFile(root, 'manifest.json'); } catch (e) { fail(`cannot read .ai/manifest.json: ${e.message}`, 2); }
+    if (mpath === null) fail('no .ai/manifest.json; drift needs a project that project-setup manages');
     const entry = readJsonFile(mpath).files?.[rel];
     if (!entry) { ok({ file: rel, managed: false }); }
     else if (current === null) { ok({ file: rel, managed: true, deleted: true }); }
@@ -180,7 +201,7 @@ if (isEntryPoint()) {
     if (!/^[A-Za-z0-9._-]{1,64}$/.test(String(args.id))) fail('invalid block id');
     const style = args.style || styleFor(rel);
     let contentPath;
-    try { contentPath = assertNotSecretInput(args.content, spec); } catch (e) { fail(e.message, 2); }
+    try { contentPath = assertNotSecretInput(args.content, [spec, project]); } catch (e) { fail(e.message, 2); }
     const inner = fs.readFileSync(contentPath, 'utf8');
     let result;
     try { result = upsertBlock(current, String(args.id), inner, style); } catch (e) { fail(e.message, 3); }
