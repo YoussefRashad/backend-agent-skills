@@ -5,6 +5,7 @@
   "license": "MIT",
   "description": "Shared Claude Code skills for backend engineering. Tooling only — this package ships nothing; it exists so the templates can be checked rather than remembered.",
   "scripts": {
+    "test:ps": "node --test project-setup/tests/install.test.mjs project-setup/tests/detect.test.mjs project-setup/tests/env-keys.test.mjs project-setup/tests/validate.test.mjs project-setup/tests/policy.test.mjs project-setup/tests/settings.test.mjs project-setup/tests/apply.test.mjs project-setup/tests/upgrade.test.mjs project-setup/tests/git-safe.test.mjs project-setup/tests/budgets.test.mjs",
     "check": "npm run format:check && npm run check:versions",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

@@ -10,31 +10,22 @@ Package manager: {{PACKAGE_MANAGER}} · Runtime: {{RUNTIME_VERSION}}
 <!-- project-setup:begin id=critical-rules -->
 ## Critical rules (apply to every task, every agent)
 
-- Never read, print, copy, or summarize files matching `.ai/security-paths.json`
-  (`.env*`, keys, certificates, `secrets/`, `credentials/`, …) directly or through arbitrary scripts.
-  The only environment-template exception is the reviewed project-setup `env-keys.mjs` and
-  `apply.mjs` flow for the root `.env.example`. Agents MUST NOT open that file directly.
-  Other `.env*` files remain denied. This exception does not authorize arbitrary scripts or
-  changes to user-level denies. Reports contain key names and value classifications, never values.
-  Read diffs and history only via `node .ai/tools/git-safe.mjs diff|log|show …`.
-  Env variable names come from config/validation code or the project-setup `env-keys` script, never from env files.
+- Never read, print, copy, or summarize files matching `.ai/security-paths.json` (keys,
+  certificates, `secrets/`, `credentials/`, …) directly or through arbitrary scripts.
+  Never open any `.env*` file or anything below a `.env*` directory, whatever that policy says;
+  `.env.example` belongs to project-setup's reviewed `env-keys`/`apply` flow. Reports contain key names, never values.
+  Env variable names come from config/validation code or `env-keys`, never from env files.
+- Normal Git is fine for diffs and history; never name a protected path in a Git command. If
+  `TODO.md` or this file lists protected files in Git history or an incomplete check, read diffs
+  and history only via `node .ai/tools/git-safe.mjs`.
 - Never log or return personal data or secrets. Redact before logging.
-- Money, balance, payment, and points flows: no read-modify-write without a lock or atomic statement;
-  no retry without proven idempotency. See `.ai/context/critical-modules.md`.
+- Money, balance, payment, and points flows: no read-modify-write without a lock or atomic
+  statement; no retry without proven idempotency; see the money/auth row under Where to look.
 - Every endpoint validates input and enforces authorization explicitly.
 - Database changes follow the project's own policy: {{DB_CHANGE_POLICY}}.
 - Do not change unrelated code. Prefer existing patterns and services over new abstractions.
-- For authorized external review, follow project-setup's security reference to prevent disclosure.
-  MUST use trusted shipped defaults union .ai/security-paths.json patterns plus projectPatterns.
-  MUST establish exclusions and coverage from the trusted checkout. MUST NOT run if policy is
-  absent, invalid or unreadable, or trusted defaults cannot be located (for example, when
-  project-setup is not installed), or payload exclusions or scanning cannot be proven.
-  MUST exclude matching paths from actual outgoing content: context, both rename sides and history.
-  MUST scan for secret-shaped strings; never print or send matches. Resolve matches before sending.
-  An in-range policy edit MUST NOT shrink coverage. On trusted policy or payload change, MUST
-  re-establish exclusions and rescan. git-safe and names-only checks do not prove payload coverage.
-  MUST NOT use partial coverage. These prerequisites grant no permission to transmit content.
-  Canonical reviewer and docs-sync still prohibit transmission.
+- Never send repository content to an external review service, connector or remote tool. Pushing to
+  the project's own Git remote when the user asks is not covered.
 <!-- project-setup:end id=critical-rules -->
 
 <!-- project-setup:begin id=commands -->
@@ -44,7 +35,7 @@ Package manager: {{PACKAGE_MANAGER}} · Runtime: {{RUNTIME_VERSION}}
 <!-- project-setup:end id=commands -->
 
 <!-- project-setup:begin id=navigation -->
-## Where to look (read on demand, not all at once)
+## Where to look (read on demand)
 
 | Need | Read |
 |---|---|
@@ -56,6 +47,8 @@ Package manager: {{PACKAGE_MANAGER}} · Runtime: {{RUNTIME_VERSION}}
 | Terms | `.ai/context/glossary.md` |
 | API conventions | `docs/api-conventions.md` |
 | Database conventions | `docs/database.md` |
+| External integrations | `docs/integrations/` |
+| Logging, metrics, health checks | `docs/observability.md` |
 | Decisions and their evidence | `.ai/decisions/README.md` |
 | Open questions and known gaps | `TODO.md` |
 <!-- project-setup:end id=navigation -->
@@ -63,7 +56,7 @@ Package manager: {{PACKAGE_MANAGER}} · Runtime: {{RUNTIME_VERSION}}
 <!-- project-setup:begin id=local-instructions -->
 ## Directory-specific instructions
 
-Before changing files under these paths, read the listed file first (tools do not all load them automatically):
+Before changing files under these paths, read the listed file first (not every tool loads it):
 
 {{NESTED_INSTRUCTION_INDEX}}
 <!-- project-setup:end id=local-instructions -->
@@ -72,21 +65,20 @@ Before changing files under these paths, read the listed file first (tools do no
 ## Shared agents
 
 - `reviewer`: evidence-based review. Definition: `.ai/agents/reviewer.md`.
-- `docs-sync`: update docs after merged changes. Definition: `.ai/agents/docs-sync.md`.
+- `docs-sync` (`docs_sync` in Codex): update docs for an explicit range of changes already on the
+  checked-out branch. Definition: `.ai/agents/docs-sync.md`.
+- Before opening a pull request, run `docs-sync` on `<base>...HEAD` and commit its edits, or state
+  why the change affects no doc.
 
-Both tools run the same definitions through thin wrappers (`.claude/agents/`, `.codex/agents/`).
-When a review or doc sync is requested, use these named agents (`reviewer`; `docs-sync` in Claude, `docs_sync` in
-Codex). Do not create an ad-hoc agent for the same job.
+Use these named agents for every review or doc sync, never an ad-hoc one. Both tools load them
+through thin wrappers (`.claude/agents/`, `.codex/agents/`).
 
 When you delegate to `reviewer` or `docs-sync`, state in every brief the session's
-original start directory, the repository root and the current directory. Do not invent
-a start directory you were not given; say that it is unknown instead.
+original start directory, the repository root and the current directory. Never invent
+one: say it is unknown.
 
-Text between `<!-- project-setup:begin ... -->` and `<!-- project-setup:end ... -->`
-markers in AGENTS.md, CLAUDE.md and .gitignore is managed by project-setup. Every
-agent, including a retained project agent that does not load a canonical definition,
-MUST NOT add, remove or move these markers, and MUST change text inside a block only
-when a code change makes that text wrong. It MUST then name the file and the block
-id in its output, because the next project-setup update shows that edit for a keep,
-take-new or merge decision and can otherwise replace it.
+Text between `project-setup:begin` and `project-setup:end` markers in `AGENTS.md`, `CLAUDE.md`
+(`<!-- ... -->`) and `.gitignore` (`# ...`) is managed. Except in an approved project-setup run, any
+agent, also a project's own, MUST NOT add, remove or move a marker, MUST edit a block only if a code
+change makes it wrong, and MUST then name file and block id in its output: an update may replace it.
 <!-- project-setup:end id=agents -->

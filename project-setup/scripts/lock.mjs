@@ -15,10 +15,10 @@
 //   node lock.mjs break --confirm-run-id <id-shown-by-status>   (only after the user approves)
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs, repoRoot, hostId, ok, fail, skillVersion, validateRunId, secureDir, writeInRepo, readInRepo } from './lib.mjs';
+import { parseArgs, repoRoot, hostId, ok, fail, skillVersion, VERSION_UNREADABLE, validateRunId, secureDir, writeInRepo, readInRepo } from './lib.mjs';
 
 const rawArgs = process.argv.slice(2);
-// C5 plan 3.12: a reserved run id (review and its aliases) is refused before root discovery or any project access.
+// A reserved run id (review and its aliases) is refused before root discovery or any project access.
 // Every --run-id / --confirm-run-id value is scanned, duplicates included, so parseArgs keeping only the last cannot
 // hide one; a following token that starts with -- is not a value and keeps the existing handling.
 const RESERVED = { ok: false, code: 'RUN_ID_RESERVED', error: 'run id is reserved for review artifacts' };
@@ -32,7 +32,7 @@ rawArgs.forEach((a, i) => {
   if ((a === '--run-id' || a === '--confirm-run-id') && v !== undefined && !v.startsWith('--') && isReserved(v)) failReserved();
 });
 
-const args = parseArgs(rawArgs);
+const args = parseArgs(rawArgs, ['confirm-unknown-owner']);
 const cmd = args._[0];
 const root = repoRoot();
 if (!root) fail('not inside a git repository');
@@ -59,17 +59,24 @@ function requireRunId() {
 switch (cmd) {
   case 'acquire': {
     const runId = requireRunId();
+    const version = skillVersion();
+    if (version === null) fail(VERSION_UNREADABLE, 3);
     try {
       fs.mkdirSync(lockDir); // atomic on every supported filesystem
     } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      if (e.code !== 'EEXIST') fail(`cannot create the lock: ${e.message}`, 2);
       const owner = readOwner();
       if (owner?.runId === runId) { ok({ acquired: true, reentrant: true, owner }); break; }
       fail('lock is held by another run', 2, { owner, hint: 'Show the owner to the user. Never break it without explicit approval.' });
     }
-    const owner = { runId, host: hostId(), agent: args.agent || 'unknown', skillVersion: skillVersion(), acquiredAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() };
-    writeInRepo(root, '.ai/.setup.lock/.gitignore', '*\n', { createDirs: false }); // never committable
-    writeOwner(owner);
+    const owner = { runId, host: hostId(), agent: args.agent || 'unknown', skillVersion: version, acquiredAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() };
+    try {
+      writeInRepo(root, '.ai/.setup.lock/.gitignore', '*\n', { createDirs: false }); // never committable
+      writeOwner(owner);
+    } catch (e) {
+      try { fs.rmSync(lockDir, { recursive: true, force: true }); } catch { /* the message says what to do if it remains */ }
+      fail(`cannot write the lock: ${e.message}. If .ai/.setup.lock remains, run lock.mjs break --confirm-unknown-owner after the user confirms no run is active`, 2);
+    }
     ok({ acquired: true, owner });
     break;
   }
@@ -78,7 +85,7 @@ switch (cmd) {
     const owner = readOwner();
     if (!owner || owner.runId !== runId) fail('lock not held by this run', 2, { owner });
     owner.heartbeatAt = new Date().toISOString();
-    writeOwner(owner);
+    try { writeOwner(owner); } catch (e) { fail(`cannot refresh the lock: ${e.message}`, 2); }
     ok({ owner });
     break;
   }
@@ -104,7 +111,7 @@ switch (cmd) {
     const owner = readOwner();
     if (!fs.existsSync(lockDir)) { ok({ broken: false, reason: 'not held' }); break; }
     if (owner && isReserved(owner.runId)) {
-      // A pre-C5 run named review (or an alias) cannot be matched with --confirm-run-id any more: only the explicit
+      // An older run named review (or an alias) cannot be matched with --confirm-run-id any more: only the explicit
       // human recovery flag removes its lock. That removes the lock only, never .ai/.run/review.
       if (!args['confirm-unknown-owner']) failReserved();
     } else if (owner) {

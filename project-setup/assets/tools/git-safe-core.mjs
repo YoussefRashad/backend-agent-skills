@@ -1,15 +1,13 @@
 // git-safe core: read-only Git object commands with secret paths omitted or refused, shell-free and bounded. Installed
-// as .ai/tools/git-safe-core.mjs beside security-policy.mjs, review-diff.mjs (C5) and the thin git-safe.mjs CLI: one
+// as .ai/tools/git-safe-core.mjs beside security-policy.mjs, review-diff.mjs and the thin git-safe.mjs CLI: one
 // reviewed catalog unit.
 //
-// Plan: docs/plans/2026-10-18-project-setup-v3-rc1-c4.md sections 2.5 and 3, with the freeze addendum C4-P3-1..7.
-//
 // What this gets right that the v2 reader did not:
-//   - One explicit grammar per subcommand (C4-PQ1). v2 passed unknown options and pathspecs through, so every Git
+//   - One explicit grammar per subcommand. v2 passed unknown options and pathspecs through, so every Git
 //     option was a potential bypass. Here Git sees only vectors this file builds from parsed values.
 //   - Revisions resolve to commit IDs first and only IDs reach later commands: an object form (HEAD:.env, a blob ID)
 //     never selects content, and a ref that moves mid-command changes nothing.
-//   - Protection is C1's matcher over NUL-framed inventories (case-insensitive, Windows aliases); lookup keeps the exact
+//   - Protection is the policy matcher over NUL-framed inventories (case-insensitive, Windows aliases); lookup keeps the exact
 //     case. Selectors and exclusions are literal pathspecs, so `*`, `:` or a leading dash in a name is just a name.
 //   - The complete result is bounded (1 MiB) before anything is emitted: a refusal never follows a partial patch.
 //   - Settings that run programs (external diff, textconv, fsmonitor, pager) or change output modes are overridden per
@@ -19,14 +17,14 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { matchesPolicyPath, parseSecurityPolicy, validateRepoPath } from './security-policy.mjs';
+import { matchesPolicyPath, parseSecurityPolicy, policyEntryKey, validateRepoPath } from './security-policy.mjs';
 
 export const MAX_OUTPUT_BYTES = 1048576;
 export const MAX_GIT_ARG_UNITS = 24000;
 const MAX_COUNT = 2147483647;
 const COMMANDS = ['diff', 'log', 'show', 'cat', 'ls', 'grep', 'head'];
 
-// Plan 3.2 and 3.9: exact strings.
+// Exact strings.
 export const SUPPORTED_FORMS = Object.freeze({
   diff: 'diff <A>..<B>|<A>...<B> [--stat|--name-status|--name-only] [-- <paths>]',
   log: 'log [-p] [--oneline] [-n<k>|--max-count=<k>] <rev>|<A>..<B>|<A>...<B> [-- <paths>]',
@@ -46,11 +44,11 @@ export const NARROWING_GUIDANCE = Object.freeze({
 });
 
 // ---------------------------------------------------------------- errors ----
-// Plan 3.9: an own string code and a message starting with "CODE: ". No revision, path, pattern, policy text, native
+// An own string code and a message starting with "CODE: ". No revision, path, pattern, policy text, native
 // exception or Git output is ever interpolated.
 const DETAIL = {
   GIT_SAFE_INPUT: 'invalid Git helper input',
-  GIT_SAFE_COMMAND: 'supported commands: diff, log, show, cat, ls, grep, head, review-diff', // C5 plan 2.7 adds review-diff
+  GIT_SAFE_COMMAND: 'supported commands: diff, log, show, cat, ls, grep, head, review-diff',
   GIT_SAFE_VERSION: 'Git 2.31 or later is required',
   GIT_SAFE_REPOSITORY: 'not inside a Git repository',
   GIT_SAFE_OWNERSHIP: "Git refused dubious repository ownership; ask the user to add only the trusted checkout's absolute path to the effective global or system safe.directory. Example: git config --global --add safe.directory \"<trusted-checkout-path>\". No result was emitted.",
@@ -76,10 +74,10 @@ function argError(cmd) {
     : cmd === 'grep' ? '; pattern uses extended regular expressions (ERE)' : '';
   return gsError('GIT_SAFE_ARGUMENT', `GIT_SAFE_ARGUMENT: unsupported arguments; supported: ${SUPPORTED_FORMS[cmd]}${guidance}`);
 }
-// The low-level bound (session.git) has no guidance; executeGitSafe adds the command's (plan 3.9).
+// The low-level bound (session.git) has no guidance; executeGitSafe adds the command's.
 const limitError = (cmd) => gsError('GIT_SAFE_LIMIT', `GIT_SAFE_LIMIT: output exceeds ${MAX_OUTPUT_BYTES} bytes${cmd
   ? `. ${NARROWING_GUIDANCE[cmd]} No partial result was emitted; this review is not complete.` : ''}`);
-// C1's code for policy bytes that are not UTF-8 (plan 3.3), built here because C1 only ever sees decoded text.
+// The policy reader's code for policy bytes that are not UTF-8, built here because the reader only ever sees decoded text.
 function policyJsonError() {
   const e = new Error('POLICY_JSON: policy text must be valid JSON');
   e.code = 'POLICY_JSON';
@@ -103,7 +101,7 @@ function deepFreeze(v) {
   if (v !== null && typeof v === 'object') { Object.values(v).forEach(deepFreeze); Object.freeze(v); }
   return v;
 }
-// Strict UTF-8; the BOM is kept so C1 applies its own BOM rule to policy text.
+// Strict UTF-8; the BOM is kept so the policy reader applies its own BOM rule to policy text.
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const utf8 = (buf) => { try { return UTF8.decode(buf); } catch { return null; } };
 const validPath = (p) => { try { validateRepoPath(p); return true; } catch { return false; } };
@@ -118,7 +116,7 @@ const EMPTY_TREE = Object.freeze({
 });
 
 // ----------------------------------------------------------- environment ----
-// Plan 3.4: removal is case-insensitive by name; the user's GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM are kept on purpose.
+// Removal is case-insensitive by name; the user's GIT_CONFIG_GLOBAL/SYSTEM/NOSYSTEM are kept on purpose.
 const ENV_REMOVE = new Set([
   'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_EXTERNAL_DIFF', 'GIT_DIFF_OPTS', 'GIT_PAGER', 'GIT_DIR',
   'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
@@ -128,7 +126,7 @@ const ENV_REMOVE = new Set([
 const ENV_NUMBERED = /^GIT_CONFIG_(?:KEY|VALUE)_[0-9]+$/;
 const ENV_SET = { GIT_PAGER: 'cat', PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_REPLACE_OBJECTS: '1' };
 
-/** Plan 2.5 and 3.4: a new ordinary object; the input is never mutated and the platform plays no part. */
+/** A new ordinary object; the input is never mutated and the platform plays no part. */
 export function sanitizeGitEnvironment(input) {
   if (!isPlain(input)) throw inputError();
   const out = {};
@@ -143,7 +141,7 @@ export function sanitizeGitEnvironment(input) {
 }
 
 // ---------------------------------------------------------------- grammar ----
-// Plan 3.2: base [A-Za-z0-9_][A-Za-z0-9_./-]* then ~ ^ ~N ^N suffixes (canonical N). The base never holds `..`, a
+// Base [A-Za-z0-9_][A-Za-z0-9_./-]* then ~ ^ ~N ^N suffixes (canonical N). The base never holds `..`, a
 // trailing `/` or an empty component; `:`, `@`, braces, whitespace, NUL, backslash and a leading `-` or `^` all fail.
 const SINGLE = /^[A-Za-z0-9_][A-Za-z0-9_./-]*(?:[~^](?:0|[1-9][0-9]*)?)*$/;
 function isSingle(s) {
@@ -168,7 +166,7 @@ const DEFAULT_FORMAT = { diff: 'patch', log: 'medium', show: 'patch', cat: null,
 const FORMATS = { diff: ['patch', 'stat', 'name-status', 'name-only'], log: ['medium', 'oneline'], show: ['patch', 'stat', 'name-status'], cat: [null], ls: ['name-only'], grep: [null], head: [null] };
 const SUMMARY = { diff: { '--stat': 'stat', '--name-status': 'name-status', '--name-only': 'name-only' }, show: { '--stat': 'stat', '--name-status': 'name-status' } };
 const countOf = (v) => (/^(?:0|[1-9][0-9]{0,9})$/.test(v) && Number(v) <= MAX_COUNT ? Number(v) : null);
-// Selectors pass C1 path validation unchanged and are deduplicated in first-occurrence order.
+// Selectors pass the policy module's path validation unchanged and are deduplicated in first-occurrence order.
 function selectors(list, bad) {
   const seen = new Set();
   for (const p of list) { if (!validPath(p)) throw bad(); seen.add(p); }
@@ -176,7 +174,7 @@ function selectors(list, bad) {
 }
 
 /**
- * Plan 2.5 and 3.2: { subcommand, revisions, paths, format, patch, maxCount, pattern }. Each diff/log/show option at
+ * Returns { subcommand, revisions, paths, format, patch, maxCount, pattern }. Each diff/log/show option at
  * most once, anywhere before the separator; summary formats and count spellings exclusive; detached values refused.
  * cat, ls and grep take fixed positions; grep's pattern is always the token after the commit, even `--`.
  */
@@ -186,7 +184,7 @@ export function parseGitSafeArgs(argv) {
   if (!COMMANDS.includes(sub)) throw gsError('GIT_SAFE_COMMAND');
   const bad = () => argError(sub);
   const rest = argv.slice(1);
-  // C17-6: the checkout-identity form takes no argument at all; it is not a revision resolver.
+  // The checkout-identity form takes no argument at all; it is not a revision resolver.
   if (sub === 'head') {
     if (rest.length !== 0) throw bad();
     return { subcommand: 'head', revisions: ['HEAD'], paths: [], format: null, patch: false, maxCount: null, pattern: null };
@@ -226,12 +224,12 @@ export function parseGitSafeArgs(argv) {
   return out;
 }
 
-// A hand-built request is revalidated completely (plan 2.5): exact keys, field combinations, grammar, paths, duplicates.
+// A hand-built request is revalidated completely: exact keys, field combinations, grammar, paths, duplicates.
 const REQUEST_KEYS = ['subcommand', 'revisions', 'paths', 'format', 'patch', 'maxCount', 'pattern'].sort().join('\u0000');
 function validRequest(r) {
   if (!isPlain(r) || Object.keys(r).sort().join('\u0000') !== REQUEST_KEYS) return false;
   const { subcommand: sub, revisions, paths, format, patch, maxCount, pattern } = r;
-  // C17-6: head accepts exactly the one parsed combination and never another revision.
+  // head accepts exactly the one parsed combination and never another revision.
   if (sub === 'head') {
     return denseStrings(revisions) && revisions.length === 1 && revisions[0] === 'HEAD' && denseStrings(paths) && paths.length === 0
       && format === null && patch === false && maxCount === null && pattern === null;
@@ -245,7 +243,7 @@ function validRequest(r) {
 }
 
 // --------------------------------------------------------------- executor ----
-// Plan 3.4: the fixed prefix P of every call. diff.orderFile names the null device of the platform snapshot.
+// The fixed prefix P of every call. diff.orderFile names the null device of the platform snapshot.
 function prefixFor(nullDevice) {
   const c = ['core.fsmonitor=false', 'core.quotePath=true', 'submodule.recurse=false', 'log.showSignature=false', 'log.showNotes=false',
     'log.follow=false', 'log.mailmap=false', 'log.diffMerges=off', 'diff.renames=false', 'diff.submodule=short', 'diff.relative=false',
@@ -255,9 +253,9 @@ function prefixFor(nullDevice) {
 }
 
 /**
- * Plan 2.5 and 3.8: the production executor. Always `git`, no shell, hidden window, stdin closed. Output is buffered,
+ * The production executor. Always `git`, no shell, hidden window, stdin closed. Output is buffered,
  * never streamed; a bounded call that sees byte limit+1 stops the child and reports overflow without the bytes. Git
- * stderr is drained and dropped, except for one classification (C17-7): whether it began exactly with the English
+ * stderr is drained and dropped, except for one classification: whether it began exactly with the English
  * dubious-ownership refusal. Only the match position and a match/mismatch state are kept, never the bytes or the path.
  */
 const OWNERSHIP_PREFIX = Buffer.from('fatal: detected dubious ownership in repository at ', 'ascii');
@@ -302,7 +300,7 @@ function executeGit({ argv, cwd, env, limit }) {
 
 const RESULT_KEYS = 'error\u0000overflow\u0000signal\u0000status\u0000stdout';
 const RESULT_KEYS_FLAG = 'dubiousOwnership\u0000error\u0000overflow\u0000signal\u0000status\u0000stdout';
-// Plan 2.5 executor seam: exact keys, types and combinations; overflow only for a bounded call. C17-7: an optional sixth
+// The executor seam: exact keys, types and combinations; overflow only for a bounded call. An optional sixth
 // own boolean, dubiousOwnership; true is valid only for status 128 with empty stdout and no signal, error or overflow.
 function validResult(r, limit) {
   if (!isPlain(r)) return false;
@@ -316,14 +314,14 @@ function validResult(r, limit) {
   if (!(status === null || (Number.isInteger(status) && status >= 0 && status <= 255))) return false;
   if (!(signal === null || (typeof signal === 'string' && signal !== '')) || !(error === null || (typeof error === 'string' && error !== ''))) return false;
   if (!Buffer.isBuffer(stdout) || typeof overflow !== 'boolean' || (signal !== null && error !== null)) return false;
-  // I4-1: overflow is valid only on a bounded call with status, signal and error all null; otherwise the usual rule.
+  // Overflow is valid only on a bounded call with status, signal and error all null; otherwise the usual rule.
   if (overflow) return limit !== null && status === null && signal === null && error === null;
   return status !== null ? signal === null && error === null : signal !== null || error !== null;
 }
 const LENGTH_ERROR = /^(?:E2BIG|ENAMETOOLONG)\b/;
 
 /**
- * One executor call (C4-P3-1): the argument bound before any process; a rejection, throw, invalid result, signal or
+ * One executor call: the argument bound before any process; a rejection, throw, invalid result, signal or
  * spawn error is GIT_SAFE_GIT, E2BIG/ENAMETOOLONG GIT_SAFE_ARG_LIMIT, overflow or an oversized Buffer GIT_SAFE_LIMIT.
  * Returns { status, stdout, dubiousOwnership }; what a nonzero status means is the caller's stage-specific decision.
  * The flag is classification only and only root discovery reads it.
@@ -341,7 +339,7 @@ async function call(state, argv, cwd, limit) {
 }
 
 // ---------------------------------------------------------------- records ----
-// Plan 3.5: strict UTF-8, NUL-terminated; empty records ignored; every name passes C1 structure; nothing is trimmed.
+// Strict UTF-8, NUL-terminated; empty records ignored; every name passes the policy module's structure check; nothing is trimmed.
 function parseNames(buf) {
   if (buf.length === 0) return [];
   const text = utf8(buf);
@@ -373,7 +371,7 @@ const GIT_KEYS = ['limit', 'allowFailure'];
 const VERSION = /^git version (\d+)\.(\d+)(?:\.(\d+))?(?:[.\- ][^\r\n]*)?\r?\n$/;
 const processEnv = () => Object.fromEntries(Object.entries(process.env).filter(([, v]) => typeof v === 'string'));
 
-// Every option is validated before any dependency is called (plan 2.5).
+// Every option is validated before any dependency is called.
 function readOptions(options) {
   if (!isPlain(options) || !Object.keys(options).every((k) => SESSION_KEYS.includes(k))) throw inputError();
   const { cwd, env, execute, readFile } = options;
@@ -383,8 +381,16 @@ function readOptions(options) {
     start: path.resolve(cwd !== undefined ? cwd : process.cwd()),
     env: sanitizeGitEnvironment(env !== undefined ? env : processEnv()),
     execute: execute || executeGit,
-    readFile: readFile || ((p) => fs.promises.readFile(p)),
+    readFile: readFile || readPolicyFile,
   };
+}
+
+// The policy <root>/.ai/security-paths.json, never read through a link at either component, a dangling one included.
+async function readPolicyFile(file) {
+  for (const p of [path.dirname(file), file]) {
+    if ((await fs.promises.lstat(p)).isSymbolicLink()) throw gsError('GIT_SAFE_POLICY_IO');
+  }
+  return fs.promises.readFile(file);
 }
 
 async function resolveIn(state, revision) {
@@ -400,9 +406,18 @@ async function treeIn(state, commit) {
   return parseTree(r.stdout);
 }
 
+// Environment files are protected in every session, whatever the installed policy says: an older policy can miss names
+// such as .envrc or the files of an .envs/ directory, and nobody may have to compare policies before reading history.
+const ENV_RULES = [{ glob: '**/.env*', anchor: 'any' }, { glob: '**/.env*/**', anchor: 'any' }];
+function withEnvRule(policy) {
+  const have = new Set([...policy.patterns, ...policy.projectPatterns].map(policyEntryKey));
+  return { ...policy, patterns: [...policy.patterns, ...ENV_RULES.filter((e) => !have.has(policyEntryKey(e)))] };
+}
+
 /**
- * Plan 2.5 and 3.3: platform snapshot and prefix, the version (once per session), the root, then the installed policy
- * read once through C1 (no shipped-default, legacy or empty fallback). Returns a frozen, privately branded session.
+ * Platform snapshot and prefix, the version (once per session), the root, then the installed policy
+ * read once through the policy reader (no shipped-default, legacy or empty fallback) plus the fixed environment-file rules. Returns a
+ * frozen, privately branded session.
  */
 export async function createGitSession(options = {}) {
   const o = readOptions(options);
@@ -417,15 +432,16 @@ export async function createGitSession(options = {}) {
   const top = raw === null ? null : raw.endsWith('\r\n') ? raw.slice(0, -2) : raw.endsWith('\n') ? raw.slice(0, -1) : null;
   if (!top || /[\r\n]/.test(top) || !path.isAbsolute(top)) throw gsError('GIT_SAFE_REPOSITORY');
   state.root = path.resolve(top);
+
   let buf;
   try { buf = await o.readFile(path.join(state.root, '.ai', 'security-paths.json')); } catch { throw gsError('GIT_SAFE_POLICY_IO'); }
   if (!Buffer.isBuffer(buf)) throw gsError('GIT_SAFE_POLICY_IO');
   const text = utf8(buf);
   if (text === null) throw policyJsonError();
   const parsed = parseSecurityPolicy(text);
-  state.policy = deepFreeze(parsed.policy);
+  state.policy = deepFreeze(withEnvRule(parsed.policy));
 
-  // The low-level methods (plan 2.5) for trusted consumers with their own specified operation; not an argv CLI surface.
+  // The low-level methods for trusted consumers with their own specified operation; not an argv CLI surface.
   const git = async (argv, opts = {}) => {
     if (!denseStrings(argv) || !isPlain(opts) || !Object.keys(opts).every((k) => GIT_KEYS.includes(k))) throw inputError();
     const limit = opts.limit === undefined ? null : opts.limit;
@@ -443,7 +459,7 @@ export async function createGitSession(options = {}) {
 }
 
 // ---------------------------------------------------------------- execute ----
-// Plan 3.6: the diff flags D and the header flags H.
+// The diff flags D and the header flags H.
 const D = ['--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--submodule=short', '--ignore-submodules=none', '--src-prefix=a/', '--dst-prefix=b/'];
 const H = ['--no-notes', '--no-decorate', '--no-show-signature', '--no-use-mailmap', '--date=default', '--encoding=UTF-8'];
 const FORMAT = {
@@ -453,16 +469,17 @@ const FORMAT = {
 const under = (n, sel) => sel.length === 0 || sel.some((s) => n === s || n.startsWith(`${s}/`));
 
 /**
- * Plan 3.1 order: request and session checks, the cat policy check, commit resolution (once per distinct spelling),
- * zero-count log, one inventory, C1 classification into literal exclusions, empty success when nothing unprotected is
- * selected, then one bounded content call. Returns the complete stdout; nothing is emitted here.
+ * The order: request and session checks, the cat policy check, commit resolution (once per distinct spelling),
+ * zero-count log, one inventory, policy classification into literal exclusions, empty success when nothing unprotected is
+ * selected, then one bounded content call. Returns the complete stdout; nothing is emitted here. `onOmitted` receives the
+ * number of protected names left out of a diff, a show or a patch log; the names themselves are never reported.
  */
-export async function executeGitSafe(request, session) {
+export async function executeGitSafe(request, session, onOmitted = () => {}) {
   if (!validRequest(request)) throw inputError();
   const state = SESSIONS.get(session);
   if (!state) throw inputError();
   const { subcommand: sub, revisions, paths, format, patch, maxCount, pattern } = request;
-  // C17-6: the checkout identity is one commit resolution; no inventory, content read or write follows.
+  // The checkout identity is one commit resolution; no inventory, content read or write follows.
   if (sub === 'head') return Buffer.from(`${await resolveIn(state, 'HEAD')}\n`, 'ascii');
   const isProtected = (p) => matchesPolicyPath(p, state.policy);
   if (sub === 'cat' && isProtected(paths[0])) throw gsError('GIT_SAFE_SECRET');
@@ -474,10 +491,11 @@ export async function executeGitSafe(request, session) {
   if (sub === 'log' && maxCount === 0) return EMPTY();
 
   const L = paths.map((p) => `:(literal)${p}`);
-  // Protected names, deduplicated and UTF-8 sorted, become exclusions in their exact inventory spelling (plan 3.5).
+  // Protected names, deduplicated and UTF-8 sorted, become exclusions in their exact inventory spelling.
   const classify = (names) => {
     const all = [...new Set(names)];
     const prot = all.filter(isProtected).sort(byUtf8);
+    if (patch || sub === 'diff' || sub === 'show') onOmitted(prot.length);
     return { visible: all.length > prot.length, E: prot.map((p) => `:(exclude,literal)${p}`) };
   };
   const inventory = async (argv) => {
@@ -517,7 +535,7 @@ export async function executeGitSafe(request, session) {
     return visible ? content(['diff', ...D, ...FORMAT[format], left, B, '--', ...L, ...E]) : EMPTY();
   }
   if (sub === 'log') {
-    // C4-PQ2: one count-free inventory over the whole resolved expression; the count reaches the content log only.
+    // One count-free inventory over the whole resolved expression; the count reaches the content log only.
     const expr = shape.op === null ? A : `${A}${shape.op}${B}`;
     const { visible, E } = await inventory(['log', '--format=', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--no-notes', '--no-decorate',
       '--no-show-signature', '--no-use-mailmap', '--ignore-submodules=none', '--name-only', '-z', '--diff-merges=separate', '--full-history', expr, '--', ...L]);
@@ -543,9 +561,12 @@ export async function executeGitSafe(request, session) {
 }
 
 // ------------------------------------------------------------------- main ----
+const omittedNote = (n, sub) => (n === 0 ? '' : `git-safe: omitted ${n} protected path(s) in the ${sub === 'log'
+  ? 'whole selected history, also beyond -n' : 'selected range; this output is not complete'}\n`);
+
 /**
- * Plan 2.5 and 3.9: arguments before any session; streams and the exit code are the caller's (git-safe.mjs).
- * C5 plan 2.7: after the container check, review-diff is delegated to the lazily imported review helper, which owns
+ * Arguments before any session; streams and the exit code are the caller's (git-safe.mjs).
+ * After the container check, review-diff is delegated to the lazily imported review helper, which owns
  * its grammar, dependency keys and result. The six object commands and head never import it, so they keep working without it;
  * a missing or broken helper is GIT_SAFE_INTERNAL for review-diff only.
  */
@@ -559,7 +580,9 @@ export async function main(argv, dependencies = {}) {
     }
     const request = parseGitSafeArgs(argv);
     const session = await createGitSession(dependencies);
-    return { exitCode: 0, stdout: await executeGitSafe(request, session), stderr: '' };
+    let omitted = 0;
+    const stdout = await executeGitSafe(request, session, (n) => { omitted = n; });
+    return { exitCode: 0, stdout, stderr: omittedNote(omitted, request.subcommand) };
   } catch (e) {
     const known = e instanceof Error && (OWN_ERRORS.has(e) || (typeof e.code === 'string' && /^POLICY_[A-Z_]+$/.test(e.code) && e.message.startsWith(`${e.code}: `)));
     return { exitCode: 2, stdout: Buffer.alloc(0), stderr: `git-safe: ${known ? e.message : `GIT_SAFE_INTERNAL: ${DETAIL.GIT_SAFE_INTERNAL}`}\n` };

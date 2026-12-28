@@ -56,56 +56,110 @@ Nest 11. See `backend-standards/SKILL.md` § "Nest 12".
   - BS step 7 still needs to run project-setup when available and report missing PS as a gap,
     without making it a hard dependency. BS must stop overwriting PS canonical agents and
     wrappers. These are later BS changes, not behavior shipped by C14.
+  - `backend-standards/templates/agents/docs-sync.md` still says that project-setup's hook blocks raw
+    Git. project-setup 4.0.0 installs no hook.
   - Real-scaffold integration was run once, BS then PS `adopt`, on Nest CLI 11 (2026-11-11).
     PS `prepare` held `CLAUDE.md` and both `.claude/agents/` files for approval rather than
     overwriting them. Lint-staged reformatting PS-managed files into drift, the missing
     `.gitignore` and raw Git in the BS docs-sync were fixed in toolchain-config 2.1.0 and
     backend-standards 3.1.0. The 3.1.0 live acceptance (2026-11-14 to 2026-11-22) exercised the
-    agents on both hosts and PS then BS (merge branch only). Not exercised: the BS overwrite
-    branch and Codex PS rows.
-- **`project-setup` acceptance timeout headroom needs a C16 measurement.**
-  `tests/accept-rc1.mjs` allows 1,800,000 ms. The post-C12 runs took 1435 s and 1540 s;
-  the rc.2 runs on the same host took 1189 s (C14) and 1222-1242 s (C15, 2026-10-24),
-  mostly the I12-2/I12-4 alias coverage.
-  C16 acceptance took 1318 s on 2026-10-25, leaving 482 s or
-  26.8% headroom. The 3.2.0 view run took 1271 s on 2026-11-24 (529 s, 29.4% headroom, same
-  host). A slower or loaded host can still time out.
-  Maintainer decision (2026-10-24): keep the timeout and the coverage unchanged; revisit only
-  if a full run exceeds 1500 s.
-  Evidence: docs/plans/2026-10-25-project-setup-v3-rc3-c16-acceptance.md.
+    agents on both hosts and PS then BS (merge branch only). The BS overwrite branch ran once on
+    2026-11-24, headless and prompt-directed. Not exercised: Codex PS rows.
 - backend-standards stamp behaviour differs between two existing-project runs. BS 3.1.0 wrote
   .backend-standards.json on the PS-first fixture and not on the BS existing-project fixture
   (2026-11-14). The existing-project procedure is documented as writing no stamp. Decide which is
   intended and make the skill do it every time; project-setup accepts both signals.
-- project-setup installer backups live inside the skills directory. 3.2.0 makes detect report
-  them and documents the manual move. The discovery probe (2026-11-24, D8 of the 3.2.0 plan) shows
-  that Claude Code 2.1.330 lists a dot-prefixed backup that has a SKILL.md at its top and Codex
-  0.163.0 does not, and that a nested SKILL.md is listed by Codex only. Moving the backup location
-  out of host discovery is a candidate for the next minor; a SKILL.md one level down inside a
-  dot-prefixed backup is inferred, not measured, to hide it from both
-  (`docs/plans/2026-11-22-project-setup-v3.2.0-live-results.md`).
 - project-setup rows still not measured after the 3.2.0 live measurements
-  (`docs/plans/2026-11-22-project-setup-v3.2.0-live-results.md`): the Codex PS rows (blank section,
+  (`docs/plans/2026-11-22-project-setup-v3.2.0-live-results.md` and
+  `docs/plans/2026-11-24-project-setup-v3.2-unmeasured-items-results.md`): the Codex PS rows (blank section,
   renamed heading, deleted pointer, local-instruction conflict, unchanged rerun) and the Codex
   documentation-writing missing-destination case, which need a Codex writing lane; the interactive
   default-mode PS rows and the TUI launch-rule row (P3 h; the L16 fix is measured headless only and
   the TUI, where the defect was first seen, has not shown it), which need a person in the TUI; the Codex
-  P4 project-context check (inconclusive); the overwrite branch of the PS-first recovery; adopt
-  versus update parity on one source (the update leg ran); Codex runtime enforcement of `env/**`
-  and `cert/**`; the P8 Codex ownership grant (not obtainable as specified while a wildcard
-  `safe.directory` entry exists).
-- project-setup `apply.mjs prepare` accepts a draft that replaces an edited managed block without
-  `--approve-user-content` (the normal `--approved-plan` approval at commit still applies):
-  `onlyAddsBlocks` in `apply.mjs` compares only the text outside blocks,
-  so the 3.2.0 block-edit protection is instruction-level only. A machine check needs a planned
-  `apply.mjs` change and a deliberate update of the c16 case that pins today's behaviour.
-- project-setup observations from the 3.2.0 live runs, not fixed: `install.mjs` treats an unknown
-  flag such as `--help` as a plain install (it replaced 3.1.0 on this machine during the 3.2.0
-  work); after a take-new of docs-sync the backend-standards text in `CLAUDE.md` and one
-  `docs-sync.project.md` bullet still describe the dropped `known-deviations.md` rule; an update
-  reworded a sentence in 03 beyond the approved decisions and the new sentence quotes the stale
-  `PORT` default, which the live helper reports as a finding; a retained docs-sync edit and a
+  P4 project-context check (inconclusive); the keep and take-new answers for an overwritten wrapper;
+  the Codex deny-read profile for `env/**` and `cert/**` (the isolated review lane, which ignores that
+  profile, read both); the P8 Codex ownership grant (not obtainable as specified while a wildcard
+  `safe.directory` entry exists). Adopt versus update parity ran once per leg and is partial: the
+  confirmed pointer set was equal, the provisional list varied between runs.
+- project-setup observations from the 3.2.0 live runs, not fixed: after a take-new of docs-sync the
+  backend-standards text in `CLAUDE.md` and one `docs-sync.project.md` bullet still describe the
+  dropped `known-deviations.md` rule; an update reworded a sentence in 03 beyond the approved
+  decisions and the new sentence quotes the stale `PORT` default; a retained docs-sync edit and a
   declined replacement left the evidence inventory with a style fact whose document PS had skipped.
+- project-setup rules that no script enforces; only the user's review of the plan can catch a miss:
+  - a settings draft that became stale because the installed settings changed after it was made;
+  - retained pointer documents, `*.project.md` files and agents or wrappers recorded as `merged`, when they
+    exist without installed or recorded blocks (prepare asks no approval for them; recreating a missing
+    recorded one does need it);
+  - the owner's approval of each affected exception before the override flag is used, and the wrapper
+    comparison.
+- project-setup root-start rule: measured headless only, on one Windows host (2026-12-26). Not
+  measured: the TUI, macOS, Linux, Codex, other models, sessions with user-level settings and plugins
+  loaded, and a directory whose reported case differs from disk
+  (`project-setup/RELEASE-NOTES-4.0.0.md`, "Measured scope").
+- project-setup test suite: run by hand on 2026-12-28, on Linux and on Windows 11,
+  both with Node 22 and 24. The four GitHub CI jobs have not run yet.
+  macOS is not tested. When the four CI jobs are green, keep only the macOS part.
+- project-setup 4.0.0 full runs: new setup ran six times, adopt once and the update from 3.2.0 eight times,
+  headless, on synthetic repositories (2026-12-26 to 2026-12-28); two more updates by script, without a model; adopt by Codex
+  twice on a clone of a public NestJS backend (2026-12-28). Not measured: an interactive session, a private production
+  repository, the policy update that only adds driven by a model, and some fixes in a live run
+  (`project-setup/RELEASE-NOTES-4.0.0.md`, "Not measured in 4.0.0").
+- project-setup wrapper drafts: headless Claude Code refuses writes below `.claude/agents/`, also inside
+  the run's drafts folder, so the owner must copy the two Claude wrappers there. The instructions describe the step for the wrappers since 2026-12-26; it was not measured in
+  an interactive session.
+- project-setup: a `merged` file that gains a managed block asks for approval again on every update.
+- project-setup git-safe: `ls`, `grep` and `log` without `-p` do not report omitted protected paths.
+- project-setup optional reviewer passes are not updated after a project copies them into
+  `reviewer.project.md`.
+- project-setup has no tool input for a new `projectPatterns` entry: the owner adds it to
+  `.ai/security-paths.json` in their own commit.
+- project-setup rechecks the backend-standards stamp immediately before prepare. The stamp cannot be
+  bound to the plan, so a change between that recheck and commit goes unnoticed.
+- project-setup installer backups: a custom skills directory nested inside another skills directory
+  puts its backups under that outer directory, and a repository-level skills directory puts them,
+  untracked, in that repository's `.claude/` or `.agents/`.
+- project-setup installer limits, accepted by the owner on 2026-12-26. An edit made to a just installed
+  copy while another target fails is lost in the revert. Two changes during a run are not detected: a
+  backup changed between its check and the restore, and a backup directory replaced by a link.
+- project-setup detect and apply limits, accepted by the owner on 2026-12-26. Detect does not see
+  version 1 provenance that is only in an ignored `.ai/*.md` file. `apply.mjs diff` still renders an
+  old prepared plan whose manifest commit refuses.
+- project-setup: a created `.claude/settings.json` asks for approval for `allow`, a `!` deny and invalid JSON only, so another
+  `permissions` key such as `defaultMode` shows only in the diff.
+- project-setup `merge-claude-settings.mjs` says only "invalid manifest" for a schema 2 manifest.
+  Detect stops the run earlier with the full instruction.
+- project-setup 4.1.0 candidates:
+  - split `apply.mjs`, with one analysis path for prepare, both reviews and commit;
+  - fewer modes, and a redesign of the evals;
+  - the environment-template step: the owner keeps it for now;
+  - installer changes and new secret patterns;
+  - name `review-diff --base HEAD` for uncommitted changes in the `AGENTS.md` template;
+  - tests: drop part of the TOML table; run `mutate.mjs` before and after;
+  - default patterns for `*.tfstate` and service-account files;
+  - validate does not warn about a project that a newer version set up;
+  - from the ratings of 2026-12-28: remove the leftover `omissions.json` request and output fields that never
+    vary; move the older run tables out of the release notes;
+  - a protected directory with thousands of files, such as a virtual environment named `.env`, makes
+    detect print every name.
+- project-setup limits accepted by the owner on 2026-12-27:
+  - a file that becomes protected during the seconds of a commit is still written;
+  - rollback restores or removes a file that setup wrote, also when the owner protected it afterwards; it
+    prints no content;
+  - a project pattern that covers the run folder does not stop the review from printing a draft;
+  - a duplicate key in `.claude/settings.json`: the last one counts, and the diff shows the lost line; the
+    same holds for `.ai/security-paths.json` when an update rewrites it (accepted on 2026-12-28);
+  - `init` rewrites `.ai/.run/.gitignore`, which is setup's own file.
+- project-setup limits accepted by the owner on 2026-12-28:
+  - setup reads its own `.ai/manifest.json` also when a project pattern covers it;
+  - setup reads and prints the `VERSION` of its own running copy also when a project pattern covers it;
+  - a manifest that somebody saved again in another encoding than UTF-8 can lose special characters in its paths;
+  - a number above 2^53 in an extra field of `.ai/security-paths.json` is rounded when an update rewrites the file.
+- project-setup limits found by the evaluations of 2026-12-27, not fixed:
+  - a real multi-line value in `.env.example` can show the end of a line as a name;
+  - `review-diff` and `grep` over the whole repository refuse from about 150 tracked protected files on;
+  - `apply.mjs status` and `rollback` give a stack trace for a damaged journal;
+  - `apply.mjs cleanup` does not check the lock.
 
 ## Missing information
 
@@ -122,7 +176,7 @@ None introduced. One standing property worth restating rather than rediscovering
 
 - **No secrets exist in this repository**, and none were read during setup. `.claude/settings.json`
   denies the usual paths pre-emptively even though nothing matches them today. `.claudeignore` has
-  no effect in Claude Code (`project-setup/references/claude.md`); its entries must exist as
+  no effect in Claude Code (`project-setup/references/claude-code.md`); its entries must exist as
   `Read` denies.
 
 ## Cleanup

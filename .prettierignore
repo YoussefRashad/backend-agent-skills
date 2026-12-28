@@ -1,6 +1,6 @@
 node_modules
-# project-setup is excluded because its tests pin SHA-256 digests of several of its files;
-# formatting would change their bytes.
+# project-setup is excluded because it ships its files as they are: formatting would change text that
+# installed projects are compared with, and every update would show it as a difference.
 project-setup/
 # Husky hook bodies are shell, not formattable by Prettier.
 toolchain-config/templates/husky/

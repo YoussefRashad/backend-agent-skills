@@ -2,15 +2,16 @@
 // security-policy.mjs and the thin git-safe.mjs CLI: one reviewed catalog unit. It has no CLI of its own; git-safe-core's
 // main imports it lazily for `review-diff` only, so the six object commands never depend on this file.
 //
-// Plan: docs/plans/2026-10-19-project-setup-v3-rc1-c5.md sections 2.2, 2.6 and 3, with the freeze addendum C5-P2-1..10.
-//
 // What this gets right that a plain `git diff <base>` does not:
 //   - Committed-head mode (--head) reviews the merge-base to head object patch only. The trusted checkout's staged,
 //     unstaged and untracked state never contributes, so reviewing from a dirty checkout cannot mix in local edits.
 //   - Local-worktree mode uses plumbing `diff-index -p`, never porcelain `git diff`: porcelain refreshes the index (a
 //     write to .git), plumbing keeps Git's normalization and skip-worktree semantics without touching it.
-//   - Protected names are excluded before Git reads content: the exclusion list comes from the M tree and the index (or
+//   - Protected names are excluded before Git produces a patch: the exclusion list comes from the M tree and the index (or
 //     the committed changed-path inventory), never from a worktree diff that would already have read the files.
+//   - The second header line counts the selected protected names that may have changed. In local mode one names-only
+//     diff-index supplies them; Git may read a file for it, clean filters included, to settle a doubtful timestamp, as
+//     git status does. The count never changes the exclusions, and no name is printed.
 //   - Untracked files are read in-process, only after every path component was checked with lstat (no link, junction or
 //     non-directory ancestor), the realpath stayed inside the root and its realpath-relative name is not protected, and
 //     the descriptor identifies the same regular file. A large text file is refused after at most 8000 bytes.
@@ -28,7 +29,7 @@ import { matchesPolicyPath, validateRepoPath } from './security-policy.mjs';
 export const REVIEW_FORM = 'review-diff --base <ref> [--head <ref>] [--out <file>] [-- <paths>...]';
 
 // ---------------------------------------------------------------- errors ----
-// Plan 3.13: an own string code and a message starting with "CODE: ". No path, ref, policy text, native exception or Git
+// An own string code and a message starting with "CODE: ". No path, ref, policy text, native exception or Git
 // output is ever interpolated.
 const DETAIL = {
   GIT_SAFE_INPUT: 'invalid Git helper input',
@@ -56,7 +57,7 @@ function rvError(code) {
   return e;
 }
 const fail = (code) => { throw rvError(code); };
-// Errors the core and C1 raise with their own exact text (session, policy, executor). GIT_SAFE_LIMIT from the core has no
+// Errors the core and the policy module raise with their own exact text (session, policy, executor). GIT_SAFE_LIMIT from the core has no
 // guidance (it does not know the command), so it is replaced by the review line.
 const PASS_THROUGH = /^(?:GIT_SAFE_[A-Z_]+|POLICY_[A-Z_]+)$/;
 function diagnostic(e) {
@@ -85,7 +86,7 @@ const OID_LINE = /^([0-9a-f]{40}|[0-9a-f]{64})\r?\n$/;
 const IS_WINDOWS = process.platform === 'win32';
 
 // ---------------------------------------------------------------- grammar ----
-// Plan 3.10: exact prefix, one Windows-safe filename of 6-128 ASCII characters, no device name before the first dot.
+// Exact prefix, one Windows-safe filename of 6-128 ASCII characters, no device name before the first dot.
 const OUT_PREFIX = '.ai/.run/review/';
 const OUT_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*\.diff$/;
 const DEVICE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/;
@@ -96,16 +97,16 @@ function validOut(v) {
   const stem = name.slice(0, -'.diff'.length);
   return !stem.includes('..') && !stem.endsWith('.') && !DEVICE.test(stem.split('.')[0].toUpperCase());
 }
-// C4's single-revision grammar, reused through its own parser: ranges, object forms and leading dashes fail there.
+// The core's single-revision grammar, reused through its own parser: ranges, object forms and leading dashes fail there.
 function validRef(v) {
   try { parseGitSafeArgs(['ls', v]); return true; } catch { return false; }
 }
 const OPTIONS = ['--base', '--head', '--out'];
 
 /**
- * Plan 2.6 and 3.1: { base, head, out, paths }. Options once each, detached values, any order before `--`; a value is
+ * Returns { base, head, out, paths }. Options once each, detached values, any order before `--`; a value is
  * the next token unless it is absent or exactly `--`. Tokens are processed left to right and the first failure wins; a
- * missing base is checked last. Paths after `--` are literal, C1-valid and deduplicated in first-occurrence order.
+ * missing base is checked last. Paths after `--` are literal, valid policy paths and deduplicated in first-occurrence order.
  */
 export function parseReviewArgs(argv) {
   if (!denseStrings(argv)) fail('GIT_SAFE_INPUT');
@@ -138,16 +139,6 @@ export function parseReviewArgs(argv) {
   return result;
 }
 
-/** Plan 2.6: the Windows-safe UTC timestamp name. Only a valid Date with UTC year 0-9999; nothing is created or retried. */
-export function defaultReviewArtifactPath(date = new Date()) {
-  let time;
-  try { time = Date.prototype.getTime.call(date); } catch { fail('GIT_SAFE_INPUT'); }
-  if (!Number.isFinite(time)) fail('GIT_SAFE_INPUT');
-  const year = new Date(time).getUTCFullYear();
-  if (year < 0 || year > 9999) fail('GIT_SAFE_INPUT');
-  return `${OUT_PREFIX}${new Date(time).toISOString().replace(/[-:.]/g, '')}.diff`;
-}
-
 // ------------------------------------------------------------ dependencies ----
 const DEP_KEYS = ['cwd', 'env', 'execute', 'readFile', 'fs'];
 const FS_METHODS = ['lstatSync', 'realpathSync', 'mkdirSync', 'openSync', 'fstatSync', 'readFileSync', 'writeSync', 'fsyncSync', 'closeSync', 'unlinkSync'];
@@ -158,8 +149,8 @@ function defaultFs() {
     readFileSync: fs.readFileSync, writeSync: fs.writeSync, fsyncSync: fs.fsyncSync, closeSync: fs.closeSync, unlinkSync: fs.unlinkSync,
   };
 }
-// Plan 2.6: every key and method is checked before any dependency is called; the core checks cwd, env, execute, readFile.
-// The bounded first read of C5-P2-9 needs readSync, which is not one of the ten pinned methods: the default uses Node's;
+// Every key and method is checked before any dependency is called; the core checks cwd, env, execute, readFile.
+// The bounded first read needs readSync, which is not one of the ten pinned methods: the default uses Node's;
 // a supplied seam may expose one (it is looked up, never required), and without it the whole body is read through
 // readFileSync on the checked descriptor and the size checks still apply.
 function readDependencies(dependencies) {
@@ -176,7 +167,7 @@ function readDependencies(dependencies) {
 }
 
 // ---------------------------------------------------------------- records ----
-// Names-only framing (C4 3.5): strict UTF-8, NUL-terminated, empty records ignored, nothing trimmed, every name C1-valid.
+// Names-only framing: strict UTF-8, NUL-terminated, empty records ignored, nothing trimmed, every name a valid policy path.
 function nulRecords(buf) {
   if (!Buffer.isBuffer(buf)) fail('GIT_SAFE_RECORD');
   if (buf.length === 0) return [];
@@ -189,7 +180,7 @@ function parseNames(buf) {
   if (!names.every(validPath)) fail('GIT_SAFE_RECORD');
   return names;
 }
-// Plan 3.7: Git reports an embedded untracked repository as `dir/`; exactly one terminal slash marks it.
+// Git reports an embedded untracked repository as `dir/`; exactly one terminal slash marks it.
 function parseUntracked(buf) {
   return nulRecords(buf).map((r) => {
     const marker = r.endsWith('/');
@@ -198,7 +189,7 @@ function parseUntracked(buf) {
     return { name, marker };
   });
 }
-// Plan 3.6: <mode> SP <oid> SP <stage> TAB <path> NUL; C4's four file modes, lowercase IDs, stages 0-3, no duplicates.
+// <mode> SP <oid> SP <stage> TAB <path> NUL; the four file modes, lowercase IDs, stages 0-3, no duplicates.
 const INDEX_HEADER = /^(100644|100755|120000|160000) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-3])$/;
 function parseIndex(buf) {
   const seen = new Set();
@@ -215,7 +206,7 @@ function parseIndex(buf) {
 }
 
 // ------------------------------------------------------------ renderer ----
-// Plan 3.8: Git's quoting with core.quotePath=true, applied to the complete a/<path> and b/<path> labels.
+// Git's quoting with core.quotePath=true, applied to the complete a/<path> and b/<path> labels.
 const ESCAPES = { 0x07: '\\a', 0x08: '\\b', 0x09: '\\t', 0x0a: '\\n', 0x0b: '\\v', 0x0c: '\\f', 0x0d: '\\r', 0x22: '\\"', 0x5c: '\\\\' };
 function quoteLabel(label) {
   let out = '';
@@ -239,7 +230,7 @@ function renderNewFile(name, data, binary, executable) {
   for (let nl = data.indexOf(0x0a, start); nl >= 0; nl = data.indexOf(0x0a, start)) { lines.push(data.subarray(start, nl)); start = nl + 1; }
   const terminated = start === data.length;
   if (!terminated) lines.push(data.subarray(start));
-  // C5-P2-4: TAB before the LF of the +++ line if and only if the emitted label contains a space.
+  // TAB before the LF of the +++ line if and only if the emitted label contains a space.
   parts.push(Buffer.from(`--- /dev/null\n+++ ${b}${b.includes(' ') ? '\t' : ''}\n@@ -0,0 +1${lines.length === 1 ? '' : `,${lines.length}`} @@\n`));
   for (const line of lines) parts.push(Buffer.from('+'), line, Buffer.from('\n'));
   if (!terminated) parts.push(Buffer.from('\\ No newline at end of file\n'));
@@ -265,7 +256,7 @@ function statOf(value) {
   };
 }
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
-// I5-2: an identity compared by the plan 3.7 same-file check is a non-negative integer-valued number (not only a safe
+// An identity compared by the same-file check is a non-negative integer-valued number (not only a safe
 // integer: Windows file IDs can exceed 2^53) or a non-negative bigint; anything else is a malformed return value.
 const validId = (v) => (typeof v === 'number' && Number.isInteger(v) && v >= 0) || (typeof v === 'bigint' && v >= 0n);
 function identified(st) {
@@ -331,7 +322,7 @@ function makeDisk(fsx, readSync, root, isProtected) {
     return st;
   };
 
-  /** Plan 3.7 and C5-P2-9: check, then read one untracked file through its descriptor. Returns { data, binary, executable }. */
+  /** Check, then read one untracked file through its descriptor. Returns { data, binary, executable }. */
   function readUntracked(name) {
     if (IS_WINDOWS && name.split('/').some((c) => c.includes(':'))) fail('REVIEW_PATH');
     const base = realRoot();
@@ -384,7 +375,7 @@ function makeDisk(fsx, readSync, root, isProtected) {
     return { data, binary: hasNul(data) };
   }
 
-  // ---- publication (plan 3.10 and 3.11) ----
+  // ---- publication ----
   // One directory component below the canonical root: a real directory inside the repository, created non-recursively
   // when missing and allowed; a racing creator's result is revalidated like an existing one.
   function directory(parent, component, create) {
@@ -488,7 +479,7 @@ async function review(request, deps) {
   const policy = session.policy;
   const isProtected = (p) => matchesPolicyPath(p, policy);
   const isArtifact = (p) => matchesPolicyPath(p, ARTIFACT_POLICY);
-  // Plan 3.2 steps 4-6: protected selectors, artifact-input selectors, then the output and self-ignore paths.
+  // Protected selectors, artifact-input selectors, then the output and self-ignore paths.
   if (request.paths.some(isProtected)) fail('GIT_SAFE_SECRET');
   if (request.paths.some(isArtifact)) fail('REVIEW_ARTIFACT_INPUT');
   if (request.out !== null && (isProtected(request.out) || isProtected(IGNORE_REL))) fail('GIT_SAFE_SECRET');
@@ -507,7 +498,7 @@ async function review(request, deps) {
 
   const L = request.paths.map((p) => `:(literal)${p}`);
   const selected = (n) => request.paths.length === 0 || request.paths.some((s) => n === s || n.startsWith(`${s}/`));
-  // C5-P2-1 and C5-P2-2: one exclusion list sorted once; the content call runs only for a visible selected name.
+  // One exclusion list sorted once; the content call runs only for a visible selected name.
   const classify = (names) => {
     const sel = [...new Set(names)].filter(selected);
     const hidden = sel.filter((n) => isProtected(n) || isArtifact(n));
@@ -523,18 +514,20 @@ async function review(request, deps) {
 
   const pieces = [];
   let mode;
+  let changed; // every name that may have changed; counted for the header, never used for the exclusions
   if (committed) {
     mode = 'committed-head';
-    const names = parseNames((await session.git(['diff', ...INVENTORY, M, H, '--', ...L])).stdout);
-    const { visible, E } = classify(names);
+    changed = parseNames((await session.git(['diff', ...INVENTORY, M, H, '--', ...L])).stdout);
+    const { visible, E } = classify(changed);
     if (visible) pieces.push(await content(['diff', ...D, '--patch', M, H, '--', ...L, ...E]));
   } else {
     mode = 'local-worktree';
-    // C5-P2-3: the three inventories, each parsed as it arrives; then filtering, unresolved entries, diff-index and the
+    // The inventories, each parsed as it arrives; then filtering, unresolved entries, diff-index and the
     // untracked candidates one at a time in UTF-8 byte order. The first failure ends the run.
     const tree = await session.listTree(M);
     const index = parseIndex((await session.git(['ls-files', '--cached', '--stage', '-z', '--', ...L])).stdout);
     const untracked = parseUntracked((await session.git(['ls-files', '--others', '--exclude-standard', '-z', '--', ...L])).stdout);
+    changed = [...parseNames((await session.git(['diff-index', ...INVENTORY, M, '--', ...L])).stdout), ...untracked.map((u) => u.name)];
     const { visible, E } = classify([...tree.map((e) => e.path), ...index.map((r) => r.path)]);
     if (index.some((r) => r.stage !== 0 && selected(r.path) && !isProtected(r.path) && !isArtifact(r.path))) fail('REVIEW_UNMERGED');
     if (visible) pieces.push(await content(['diff-index', ...D, '-p', M, '--', ...L, ...E]));
@@ -550,7 +543,8 @@ async function review(request, deps) {
   }
 
   // Steps 11-12: the complete result, header included, then its byte bound.
-  const result = Buffer.concat([Buffer.from(`# review-diff mode=${mode} base=${B} head=${H} merge-base=${M}\n\n`), ...pieces]);
+  const omitted = new Set(changed.filter((n) => selected(n) && isProtected(n) && !isArtifact(n))).size;
+  const result = Buffer.concat([Buffer.from(`# review-diff mode=${mode} base=${B} head=${H} merge-base=${M}\n# omitted-protected=${omitted}\n\n`), ...pieces]);
   if (result.length > MAX_OUTPUT_BYTES) fail('GIT_SAFE_LIMIT');
   if (request.out === null) return result;
   makeDisk(deps.fsx, deps.readSync, session.root, isProtected).publish(request.out, result);
@@ -558,7 +552,7 @@ async function review(request, deps) {
 }
 
 /**
- * Plan 2.6 and 3.13: { exitCode, stdout, stderr }. Arguments first, then dependencies, then the review. A handled failure
+ * Resolves { exitCode, stdout, stderr }. Arguments first, then dependencies, then the review. A handled failure
  * is exit 2 with empty stdout and one diagnostic line; nothing is written to a stream and no exit state is set here.
  */
 export async function reviewMain(argv, dependencies = {}) {

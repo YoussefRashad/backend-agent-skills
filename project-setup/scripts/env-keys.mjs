@@ -2,8 +2,6 @@
 // The only code path that opens the environment template. It returns key NAMES and value CLASSIFICATIONS, never
 // values. Agents use this instead of reading environment files.
 //
-// Plan: docs/plans/2026-10-19-project-setup-v3-rc1-c9.md (template resolution and command hygiene).
-//
 // What this gets right that v2 did not:
 //   - Automatic selection addresses one fixed path, the repository-root template. It never searches directories,
 //     never opens an alternate name and never falls back to one. A missing template is a manual step for the user;
@@ -13,7 +11,8 @@
 //   - The key list is checked under its canonical path against the shipped AND the installed refusal set before it
 //     is opened, and only that canonical path is read.
 //   - merge stages the result in the run vault for apply's names-and-classifications review. It builds from the
-//     project template every time and never writes the project template itself.
+//     project template every time and never writes the project template itself. It records the hashes of the template it
+//     read and of the staged copy, so that apply never replaces a template that changed after the merge.
 //
 // Usage:
 //   node env-keys.mjs keys --template auto
@@ -25,11 +24,10 @@
 // exits; only the direct CLI entrypoint at the end does that. Importing the module only defines it.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseSecurityPolicy } from '../assets/tools/security-policy.mjs';
 import {
-  assertNotSecretInput, atomicWrite, classifyEnvTemplate, loadSecretSpec, repoRoot, safeResolve, secureDir, setFilesystemRoot,
-  validateRunId,
+  assertNotSecretInput, atomicWrite, classifyEnvTemplate, isEntryPoint, loadSecretSpec, recordedPolicyMissing, repoRoot, safeResolve, secureDir, setFilesystemRoot,
+  sha256, TEMPLATE_RECORD, validateRunId, writeInRepo,
 } from './lib.mjs';
 import { parseBlocks, upsertBlock } from './blocks.mjs';
 
@@ -39,11 +37,11 @@ const BLOCK_ID = 'env-example';
 const POLICY_DIR = '.ai';
 const POLICY_FILE = 'security-paths.json';
 
-// Plan 3.3 and 3.4: the two manual steps, copied into the final setup report by the agent.
+// The two manual steps, copied into the final setup report by the agent.
 const MISSING_STEP = 'Template missing: .env.example. Manually create the root .env.example with key names and empty assignments only, then rerun project-setup.';
 const VALUES_STEP = 'Template contains values: .env.example. Existing values were preserved and were not printed. Manually reduce the template to key names with empty assignments.';
 
-// Plan 3.8: code -> [exit code, error text]. Errors never carry a file body, a rejected argument or a native message.
+// Code -> [exit code, error text]. Errors never carry a file body, a rejected argument or a native message.
 const ERRORS = Object.freeze({
   ENV_USAGE: [1, 'usage: env-keys.mjs keys --template auto; env-keys.mjs merge --template auto --keys <file> --run-id <id>'],
   ENV_TEMPLATE_INPUT: [1, 'only automatic template selection is supported; use --template auto'],
@@ -68,19 +66,19 @@ const ERRORS = Object.freeze({
 
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-// An Error with an own string code and the message "<code>: <error text>" (plan 3.8).
+// An Error with an own string code and the message "<code>: <error text>".
 const envError = (code) => Object.assign(new Error(`${code}: ${ERRORS[code][1]}`), { code });
 
 // ------------------------------------------------------------ arguments ----
-// Plan 3.1: which options each command accepts, and the result field each one fills.
+// Which options each command accepts, and the result field each one fills.
 const ACCEPTED = { keys: ['--template'], merge: ['--template', '--keys', '--run-id'] };
 const FIELD = { '--template': 'template', '--keys': 'keysFile', '--run-id': 'runId' };
 
 /**
  * Parses env-keys arguments (argv excludes Node and the script path). Returns fresh
- * { command, template: "auto", keysFile, runId } or throws the exact error of plan 3.1/3.8. Pure.
+ * { command, template: "auto", keysFile, runId } or throws an Error with an own code. Pure.
  *
- * Order: the C5 reservation of the first exact run-id value (whenever argv is an array of strings), then the command,
+ * Order: the reservation check of the first exact run-id value (whenever argv is an array of strings), then the command,
  * then any token that names the legacy file option (refused as an alternate template input), then the options left
  * to right (spelling, applicability and duplication before the value), then the required merge options, then the
  * ordinary run-id grammar.
@@ -123,7 +121,7 @@ const KEY_FIELDS = new Set(['name', 'required', 'secret', 'description', 'group'
 const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 const BAD_TEXT = /[\r\n\u0000]/;
 
-// Plan 3.5: the key list is an array of plain objects with exactly the documented fields. A malformed row rejects
+// The key list is an array of plain objects with exactly the documented fields. A malformed row rejects
 // the whole list; nothing is silently discarded. Returns normalized copies (defaults applied).
 function readKeyList(value) {
   const schema = () => envError('ENV_KEYS_SCHEMA');
@@ -151,7 +149,7 @@ function readKeyList(value) {
  * Adds the requested names that the template lacks, as empty assignments in the managed env-example block. Returns
  * fresh { text, added }. Pure: no filesystem, process or environment access, inputs never mutated.
  *
- * Validation order (plan 3.6): text type (the shared classifier's ENV_TEMPLATE_TEXT), key-list schema
+ * Validation order: text type (the shared classifier's ENV_TEMPLATE_TEXT), key-list schema
  * (ENV_KEYS_SCHEMA), block markers (ENV_MARKERS, even when nothing would be added), then the missing names. Existing
  * assignments keep their values, inside and outside the block; a secret name gets NAME= like every other, never a
  * generated value. With nothing to add, the original text is returned exactly. Otherwise the existing block helper
@@ -194,14 +192,14 @@ export function mergeTemplateText(text, wanted) {
 // ------------------------------------------------------------- main() ----
 const result = (exitCode, value) => ({ exitCode, stdout: JSON.stringify(value, null, 2) + '\n', stderr: '' });
 const failure = (code) => result(ERRORS[code][0], { ok: false, code, error: ERRORS[code][1] });
-// A thrown error as a result: C5's reserved-id envelope is preserved exactly; a known code drops its message prefix.
+// A thrown error as a result: the reserved-id envelope is preserved exactly; a known code drops its message prefix.
 function fromError(e) {
   if (e instanceof Error && e.code === 'RUN_ID_RESERVED') return result(1, { ok: false, error: e.message });
   if (e instanceof Error && typeof e.code === 'string' && hasOwn(ERRORS, e.code)) return failure(e.code);
   return failure('ENV_INTERNAL');
 }
 
-// Plan 3.2: only cwd and projectRoot; a supplied value (null included) must be a string, cwd nonempty and projectRoot
+// Only cwd and projectRoot; a supplied value (null included) must be a string, cwd nonempty and projectRoot
 // absolute. An omitted key takes its default. Null for anything malformed.
 function readOptions(options) {
   if (!isPlainObject(options)) return null;
@@ -224,21 +222,23 @@ function valueSummary(entries) {
 
 const readText = (abs) => { try { return fs.readFileSync(abs, 'utf8'); } catch { return null; } };
 
-// Plan 3.5 steps 3-4: the shipped refusal set, plus the installed policy when it exists. The installed path is
+// The shipped refusal set, plus the installed policy when it exists. The installed path is
 // inspected before it is opened: a linked or non-directory .ai, or a linked or non-regular leaf, is refused unread.
-// Only an absent installed policy falls back to the shipped set alone; a malformed one is never ignored.
+// Only an absent installed policy that the manifest does not record falls back to the shipped set alone; the manifest is
+// read here again, because the policy can disappear after run() checked it. A malformed one is never ignored.
 function loadRefusalSets(root) {
   let shipped;
   try { shipped = loadSecretSpec(); } catch { return { code: 'ENV_POLICY_IO' }; }
+  const shippedAlone = () => (recordLost(root) ? { code: 'ENV_POLICY_IO' } : { sets: [shipped] });
   const aiDir = path.join(root, POLICY_DIR);
   let dirStat = null;
   try { dirStat = fs.lstatSync(aiDir); } catch (e) { if (!e || e.code !== 'ENOENT') return { code: 'ENV_POLICY_IO' }; }
-  if (dirStat === null) return { sets: [shipped] };
+  if (dirStat === null) return shippedAlone();
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return { code: 'ENV_POLICY_IO' };
   const file = path.join(aiDir, POLICY_FILE);
   let fileStat = null;
   try { fileStat = fs.lstatSync(file); } catch (e) { if (!e || e.code !== 'ENOENT') return { code: 'ENV_POLICY_IO' }; }
-  if (fileStat === null) return { sets: [shipped] };
+  if (fileStat === null) return shippedAlone();
   if (fileStat.isSymbolicLink() || !fileStat.isFile()) return { code: 'ENV_POLICY_IO' };
   const text = readText(file);
   if (text === null) return { code: 'ENV_POLICY_IO' };
@@ -247,21 +247,22 @@ function loadRefusalSets(root) {
   return { sets: [shipped, installed] };
 }
 
-// Plan 3.5 steps 1-6: resolve the key list against cwd, establish its canonical path, check the supplied spelling and
-// the canonical destination against every refusal set (the shared helper checks both), refuse a canonical leaf that
-// is not a regular file. Returns { real }: the checked canonical path, the only path that is then read.
+// For an absent policy: true when the manifest records it, or cannot show that it does not. Opens only the manifest.
+function recordLost(root) {
+  try { return recordedPolicyMissing(root); } catch { return true; }
+}
+function policyLost(root) {
+  try { fs.lstatSync(path.join(root, POLICY_DIR, POLICY_FILE)); return false; } catch { return recordLost(root); }
+}
+
+// Resolve the key list against cwd once, check the supplied spelling and the canonical destination
+// against every refusal set (the shared helper checks both), refuse a canonical leaf that is not a regular file.
+// Returns { real }: the checked canonical path, the only path that is then read.
 function resolveKeyList(cwd, keysFile, sets) {
-  const spelled = path.resolve(cwd, keysFile);
   let real;
-  try { real = fs.realpathSync.native(spelled); } catch { return { code: 'ENV_KEYS_PATH' }; }
-  for (const set of sets) {
-    let checked;
-    try { checked = assertNotSecretInput(spelled, set); } catch (e) {
-      if (e instanceof Error && typeof e.code === 'string' && e.code.startsWith('POLICY_')) return { code: 'ENV_POLICY' };
-      const refused = e instanceof Error && e.message.startsWith('refusing to read a secret-pattern file');
-      return { code: refused ? 'ENV_KEYS_PROTECTED' : 'ENV_KEYS_PATH' };
-    }
-    if (checked !== real) return { code: 'ENV_KEYS_PATH' }; // the destination changed between checks
+  try { real = assertNotSecretInput(path.resolve(cwd, keysFile), sets); } catch (e) {
+    if (e instanceof Error && typeof e.code === 'string' && e.code.startsWith('POLICY_')) return { code: 'ENV_POLICY' };
+    return { code: e && e.code === 'INPUT_PROTECTED' ? 'ENV_KEYS_PROTECTED' : 'ENV_KEYS_PATH' };
   }
   let st;
   try { st = fs.lstatSync(real); } catch { return { code: 'ENV_KEYS_PATH' }; }
@@ -284,6 +285,9 @@ function run(argv, options) {
     if (!root) return failure('ENV_ROOT');
   }
 
+  // A recorded policy that is missing stops both commands before the template or the key list is read.
+  if (policyLost(root)) return failure('ENV_POLICY_IO');
+
   // The fixed template path and its leaf, checked before any body is read. Absent means missing; a link, a junction,
   // a directory or any other non-regular leaf is unsafe.
   let abs;
@@ -292,10 +296,13 @@ function run(argv, options) {
   try { st = fs.lstatSync(abs); } catch (e) { if (!e || e.code !== 'ENOENT') return failure('ENV_TEMPLATE_IO'); }
   if (st !== null && (st.isSymbolicLink() || !st.isFile())) return failure('ENV_TEMPLATE_PATH');
   if (st === null) {
-    // Plan 3.3: success with the manual step. No alternate is read, nothing is created, the key list is not opened.
+    // Success with the manual step. No alternate is read, nothing is created, the key list is not opened.
     if (args.command === 'keys') return result(0, { ok: true, file: TEMPLATE, exists: false, keys: [], possibleRealSecrets: [], containsValues: false, manualSteps: [MISSING_STEP] });
     return result(0, { ok: true, file: TEMPLATE, exists: false, changed: false, added: [], existingPossibleRealSecrets: [], containsValues: false, manualSteps: [MISSING_STEP] });
   }
+
+  const policies = loadRefusalSets(root);
+  if (policies.code) return failure(policies.code);
 
   if (args.command === 'keys') {
     const text = readText(abs);
@@ -305,14 +312,13 @@ function run(argv, options) {
     return result(0, { ok: true, file: TEMPLATE, exists: true, keys: entries, possibleRealSecrets: s.secrets, containsValues: s.containsValues, manualSteps: s.manualSteps });
   }
 
-  // merge (plan 3.8): policy -> key-list path and refusal -> template body -> key-list body, JSON and schema ->
+  // merge: key-list path and refusal -> template body -> key-list body, JSON and schema ->
   // markers and merge -> the no-additions result -> run and vault checks -> the staging write.
-  const policies = loadRefusalSets(root);
-  if (policies.code) return failure(policies.code);
   const keys = resolveKeyList(opts.cwd, args.keysFile, policies.sets);
   if (keys.code) return failure(keys.code);
-  const text = readText(abs);
-  if (text === null) return failure('ENV_TEMPLATE_IO');
+  let template; // the exact bytes this merge is based on, read once
+  try { template = fs.readFileSync(abs); } catch { return failure('ENV_TEMPLATE_IO'); }
+  const text = template.toString('utf8');
   let raw;
   try { raw = fs.readFileSync(keys.real, 'utf8'); } catch { return failure('ENV_KEYS_IO'); }
   let wanted;
@@ -335,7 +341,12 @@ function run(argv, options) {
   try { outStat = fs.lstatSync(out); } catch (e) { if (!e || e.code !== 'ENOENT') return failure('ENV_VAULT_IO'); }
   if (outStat !== null && (outStat.isSymbolicLink() || !outStat.isFile())) return failure('ENV_VAULT_PATH');
   // Exclusive temp file + rename: a rename replaces the path and never writes through a link.
-  try { atomicWrite(out, merged.text); } catch { return failure('ENV_VAULT_IO'); }
+  // The record comes second: a crash in between leaves a pair that does not match, which apply refuses.
+  try {
+    atomicWrite(out, merged.text, { mode: 0o600 });
+    const record = { schema: 1, templateSha256: sha256(template), stagedSha256: sha256(merged.text) };
+    writeInRepo(root, `${POLICY_DIR}/.run/${args.runId}/${TEMPLATE_RECORD}`, JSON.stringify(record, null, 2) + '\n', { createDirs: false });
+  } catch (e) { return failure(e && e.unsafePath !== undefined ? 'ENV_VAULT_PATH' : 'ENV_VAULT_IO'); }
   return result(0, report);
 }
 
@@ -348,18 +359,7 @@ export function main(argv, options = {}) {
 }
 
 // ------------------------------------------------------------------ CLI ----
-// The entry check compares resolved paths and, failing that, native real paths, so a launch through a junction
-// (tested) or, through realpath, an 8.3 short name (untested) still runs the CLI (an alternate launch path that
-// missed it would print nothing).
-function isEntryPoint() {
-  if (!process.argv[1]) return false;
-  const self = fileURLToPath(import.meta.url);
-  const fold = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
-  if (fold(path.resolve(process.argv[1])) === fold(path.resolve(self))) return true;
-  try { return fold(fs.realpathSync.native(process.argv[1])) === fold(fs.realpathSync.native(self)); } catch { return false; }
-}
-
-if (isEntryPoint()) {
+if (isEntryPoint(import.meta.url)) {
   const r = main(process.argv.slice(2));
   process.stdout.write(r.stdout);
   if (r.stderr) process.stderr.write(r.stderr);

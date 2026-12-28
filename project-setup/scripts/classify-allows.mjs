@@ -1,14 +1,14 @@
-// Shared allow classification (C7): a lexical risk indicator for shared Claude permission allows, not shell analysis.
+// Shared allow classification: a lexical risk indicator for shared Claude permission allows, not shell analysis.
 //
-// Plan: docs/plans/2026-10-19-project-setup-v3-rc1-c7.md sections 2.4 and 3.1-3.4. Discovery (detect.mjs), the settings
-// merge (merge-claude-settings.mjs) and, later, validation (C10) use these two functions, so every consumer reports the
+// Discovery (detect.mjs), the settings
+// merge (merge-claude-settings.mjs) and validation (validate.mjs) use these two functions, so every consumer reports the
 // same classes, severities and messages.
 //
 // What this gets right that the v2 merge did not:
 //   - Ownership is exact string membership in VALIDATED installed metadata. No trimming, case folding, wildcard
 //     expansion or guessing from a familiar tool path: a rule that merely looks like a managed one stays user-owned.
 //   - Every installed managed allow is listed, including one the user already removed (present: false) and repeated
-//     entries, so a later retirement can be offered for exactly what the manifest records.
+//     entries, so the report shows exactly what the manifest records.
 //   - Package runners, interpreters and local executables are reported as repository-code execution whoever owns them;
 //     a broad shell allow fails only when the project manages it. "other" is not a safety certification.
 //   - Messages embed the rule through JSON.stringify, so a quote or newline inside a rule cannot forge a second line.
@@ -36,12 +36,12 @@ function codedError(code, message) {
 }
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-// Plan 3.1: a plain object is a non-null, non-array object whose prototype is Object.prototype or null.
+// A plain object is a non-null, non-array object whose prototype is Object.prototype or null.
 const isPlain = (v) => isObj(v) && (Object.getPrototypeOf(v) === Object.prototype || Object.getPrototypeOf(v) === null);
 const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
 
 /**
- * Plan 3.2 steps 5-8: split command text on ASCII whitespace outside quotes. Inside single quotes a double quote is
+ * Splits command text on ASCII whitespace outside quotes. Inside single quotes a double quote is
  * literal and the other way round; nothing is expanded. Returns null for unbalanced quotes, otherwise the tokens with
  * one enclosing quote pair removed (interior literal quotes stay).
  */
@@ -67,7 +67,7 @@ function tokenize(text) {
   return tokens.map((t) => (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0] ? t.slice(1, -1) : t));
 }
 
-/** Plan 3.2: the classification of one rule string. The rule itself is never rewritten; trimming is for matching only. */
+/** The classification of one rule string. The rule itself is never rewritten; trimming is for matching only. */
 function classOf(rule) {
   if (rule === '*' || SHELL_TOOLS.includes(rule)) return 'broad';
   const m = /^(Bash|PowerShell)\(([\s\S]*)\)$/.exec(rule);
@@ -100,7 +100,7 @@ function classOf(rule) {
 }
 
 /**
- * Plan 2.4 and 3.2-3.3: { rule, ownership, classification, level, detail }. Repository code warns for both owners; a
+ * Returns { rule, ownership, classification, level, detail }. Repository code warns for both owners; a
  * broad rule fails when managed and warns when user-owned; other has level none and no message.
  */
 export function classifyAllow(rule, ownership) {
@@ -112,7 +112,7 @@ export function classifyAllow(rule, ownership) {
   return { rule, ownership, classification, level, detail: `Shared ${ownership} allow ${JSON.stringify(rule)} ${what}; ${REMEDY}` };
 }
 
-// Plan 3.1 order 2: settings must be an object whose present permissions is an object whose present allow is strings.
+// Settings must be an object whose present permissions is an object whose present allow is strings.
 function checkSettings(settings) {
   const bad = () => codedError('ALLOW_SETTINGS', 'settings permissions.allow must be a string array');
   if (!isObj(settings)) throw bad();
@@ -123,10 +123,10 @@ function checkSettings(settings) {
 }
 
 /**
- * Plan 2.4 and 3.4: the inventory of shared allows against validated installed metadata.
+ * The inventory of shared allows against validated installed metadata.
  *   { settings, managed, omissions } -> { rules, managed, omitted, results }
- * Validation precedence (plan 3.1): the input object (ALLOW_INPUT), the settings (ALLOW_SETTINGS), the managed metadata
- * (C2 readManagedMetadata errors), the omissions (C2 readOmissions errors). An identity that is both managed and omitted
+ * Validation precedence: the input object (ALLOW_INPUT), the settings (ALLOW_SETTINGS), the managed metadata
+ * (readManagedMetadata errors), the omissions (readOmissions errors). An identity that is both managed and omitted
  * is managed; both records are reported.
  */
 export function inspectAllows(input) {

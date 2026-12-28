@@ -10,6 +10,7 @@
 //   omissions.json             optional { "<repo-rel>": <approved omissions> }
 //   manifest-metadata.json     optional { "codexSnippetSha256": "<sha256>" }
 //   transaction-inputs.json    optional [ "<repo-rel>", ... ]  unchanged files the change depends on
+//   env-template.json          hashes of the merged and the staged template (written by env-keys.mjs merge)
 //   plan.json                  produced by `prepare`; its SHA-256 is what the user approves
 //   journal.json               produced by `commit` and `rollback`
 //
@@ -32,7 +33,7 @@
 //   prepare/commit are refused once a journal exists; a retry uses a NEW run id. prepare/commit in any run are also
 //   refused while another run in the repo is partial or rollback-incomplete (its entries/backups would be orphaned).
 //
-// Content and metadata (plan docs/plans/2026-10-17-project-setup-v3-rc1-c2.md sections 4-6): one prepared plan holds
+// Content and metadata: one prepared plan holds
 // the content operations (file writes) and the metadata operations (explicit ownership, managed-list, omission,
 // snippet and schema changes), and one commit applies both under one journal with the manifest written last. A
 // metadata change can need --approve-user-content for a file whose bytes do not change, and an unchanged content
@@ -42,29 +43,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   parseArgs, repoRoot, setFilesystemRoot, git, safeResolve, loadSecretSpec, isSecretPath, matchesAny,
-  WRITE_ALLOWLIST, WRITE_DENYLIST, normalizeText, normalizedHash, rawFileHash, sha256, detectEol, readJsonFile,
-  skillVersion, hostId, toPosix, ok, fail, validateRunId, secureDir, secureDirRel, ENV_TEMPLATE_RE, classifyEnvTemplate,
-  writeInRepo, readInRepo, assertNotLink, SKILL_DIR,
+  WRITE_ALLOWLIST, WRITE_DENYLIST, normalizeText, normalizedHash, rawFileHash, sha256, detectEol,
+  skillVersion, VERSION_UNREADABLE, hostId, toPosix, ok, fail, validateRunId, secureDir, ENV_TEMPLATE_RE, classifyEnvTemplate,
+  writeInRepo, readInRepo, assertNotLink, SKILL_DIR, gitDirtyPaths, TEMPLATE_RECORD, compareVersions, policyMissing, POLICY_MISSING, recordedVersionIssue, RETIRED_TOOLS,
 } from './lib.mjs';
 import { blockHashes, outsideContent } from './blocks.mjs';
 import { readManagedMetadata, readManifest, readOmissions } from './ownership.mjs';
-import { matchesPolicyPath, parseSecurityPolicy, policyEntryKey, validateRepoPath } from '../assets/tools/security-policy.mjs';
-import { renderSecurityControls } from './render-permissions.mjs';
-import { mergeManagedDenies } from './merge-claude-settings.mjs';
-import { checkSecurityToolUnit, classifySecurityMigration, readRuntimeUnits, resolveSecurityMigration } from './migrate-security-paths.mjs';
-import { RAW_GIT_HOOK } from '../assets/tools/guard-raw-git-core.mjs';
+import { matchesPolicyPath, parseSecurityPolicy, validateRepoPath } from '../assets/tools/security-policy.mjs';
+import { isNegation, securityUpdate } from './merge-claude-settings.mjs';
+import { addShippedEntries, keysRecord, readRuntimeUnits } from './migrate-security-paths.mjs';
 
 const MANIFEST_REL = '.ai/manifest.json';
 const POLICY_REL = '.ai/security-paths.json';
 const SETTINGS_REL = '.claude/settings.json';
-// The five run-local request files, in their binding order (plan 4.1), with their plan.metadata keys.
+// The five run-local request files, in their binding order, with their plan.metadata keys.
 const REQUESTS = [
   ['ownership.json', 'ownership'], ['managed-keys.json', 'managedKeys'], ['omissions.json', 'omissions'],
   ['manifest-metadata.json', 'manifestMetadata'], ['transaction-inputs.json', 'transactionInputs'],
 ];
 const HEX64 = /^[0-9a-f]{64}$/;
 const DIFF_USAGE = 'usage: apply.mjs diff --project <root> --run-id <id>';
-const DRIFT_ERROR = 'changes since prepare; nothing was written. Re-run prepare and get approval again.';
+const DRIFT_ERROR = 'changes since prepare; nothing was written. If only a draft or run file changed, prepare again and get approval again; otherwise start a new run.';
 const DRIFT = {
   inventory: 'draft inventory changed since prepare',
   target: 'target changed since prepare',
@@ -72,29 +71,31 @@ const DRIFT = {
   source: 'draft changed after prepare (unreviewed content)',
   request: 'manifest metadata changed after prepare (unreviewed ownership)',
   manifest: 'manifest changed since prepare',
+  template: 'environment template no longer matches its merge record',
+  record: 'environment template record changed since prepare',
 };
-// Plan 4.5: the approval reasons of a metadata operation, in this order. GENERIC_REASON covers an explicit ownership
-// change of any other recorded file, which needs a content write (the plan leaves that reason string open).
+const TEMPLATE_STALE = 'the staged environment template does not match its merge record; run env-keys.mjs merge again, or start a new run';
+const PLAN_INVALID = 'invalid prepared plan; run prepare again';
+// The approval reasons of a metadata operation, in this order. GENERIC_REASON covers an explicit ownership
+// change of any other recorded file, which needs a content write.
 const R_POLICY = 'policy ownership or managed metadata changes';
 const R_SETTINGS = 'settings ownership or managed metadata changes';
 const R_OMIT = 'approved omission records change';
 const GENERIC_REASON = 'recorded file ownership changes';
 const SECRET_NOTE = 'secret-pattern path; content never hashed into reports';
-// C3 (docs/plans/2026-10-18-project-setup-v3-rc1-c3.md sections 3.8-3.10 and 3.12).
-const DECISIONS = 'security-decisions.json';
 const CATALOG_REL = 'data/runtime-units.json';
 const HELPER_REL = '.ai/tools/security-policy.mjs';
-const MIGRATION_REQUIRED = 'schema-2 policy changes with installed tools require security-decisions.json';
 const MANIFEST_MISMATCH = 'prepared manifest does not match reviewed operations; run prepare again';
 
-/** Plan 5.2 "F": a direct failure with a code. The text is exactly the plan's; the code is never prepended to it. */
+/** A direct failure with a code. The code is never prepended to the text. */
 function failCode(code, error, exit, extra = {}) {
   process.stdout.write(JSON.stringify({ ok: false, code, error, ...extra }, null, 2) + '\n');
   process.exit(exit);
 }
+const failDrift = (...drift) => failCode('APPLY_DRIFT', DRIFT_ERROR, 4, { drift });
 
 const rawArgs = process.argv.slice(2);
-// C5 plan 3.12: a reserved run id (review and its aliases) is refused before root discovery or any project access, for
+// A reserved run id (review and its aliases) is refused before root discovery or any project access, for
 // every command, and diff keeps this error instead of APPLY_DIFF_USAGE. Every --run-id / --confirm-run-id value is
 // scanned, duplicates included; a following token that starts with -- is not a value.
 rawArgs.forEach((a, i) => {
@@ -102,7 +103,7 @@ rawArgs.forEach((a, i) => {
   if ((a !== '--run-id' && a !== '--confirm-run-id') || v === undefined || v.startsWith('--')) return;
   try { validateRunId(v); } catch (e) { if (e.code === 'RUN_ID_RESERVED') failCode('RUN_ID_RESERVED', 'run id is reserved for review artifacts', 1); }
 });
-const args = parseArgs(rawArgs);
+const args = parseArgs(rawArgs, ['confirm-manual-resolution']);
 const cmd = args._[0];
 
 /** diff takes exactly --project <root> and --run-id <id>, once each, with string values and a valid run id. */
@@ -153,8 +154,8 @@ function failUnsafe(e) {
   fail(e.message, 2);
 }
 
-// Decision I2-6: a filesystem failure while enumerating the run or stat-ing a target or source (not an unsafe path)
-// is reported like an unreadable body, with a project-relative path: diff F exit 2, prepare P exit 3, commit F exit 2.
+// A filesystem failure while enumerating the run or stat-ing a target or source (not an unsafe path)
+// is reported like an unreadable body, with a project-relative path: diff exit 2, prepare exit 3, commit exit 2.
 const FS_READS = new Set(['scandir', 'lstat', 'stat', 'open', 'read', 'realpath']);
 const fsFailurePath = (e) => {
   if (!(e instanceof Error) || isUnsafe(e) || e.code === 'ENOENT') return null;
@@ -253,33 +254,31 @@ const byTarget = (a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 :
 const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-// JSON equality ignoring object key order (plan 4.5: records are compared as JSON values); array order counts.
+// JSON equality ignoring object key order (records are compared as JSON values); array order counts.
 const canon = (v) => (Array.isArray(v) ? `[${v.map(canon).join(',')}]` : isPlainObj(v) ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(',')}}` : JSON.stringify(v));
 const canonEq = (a, b) => canon(a) === canon(b);
 
 // ------------------------------------------------------------------- lock ----
 // Checking and refreshing are separate: a rejected or no-op commit checks the lock without writing its heartbeat.
 function checkLock() {
-  let lockDir;
-  try { lockDir = secureDir(root, ['.ai', '.setup.lock']); } catch (e) { failUnsafe(e); }
-  const owner = (() => { try { return readJsonFile(path.join(lockDir, 'owner.json')); } catch { return null; } })();
-  if (!lockDir || !owner || owner.runId !== runId) fail('lock is not held by this run; run lock.mjs acquire first', 2, { owner });
-  return owner;
+  let owner;
+  try { owner = parseJson(readInRepo(root, '.ai/.setup.lock/owner.json')); } catch { /* one that cannot be read safely is no owner */ }
+  if (isPlainObj(owner) && owner.runId === runId) return owner;
+  const shown = ['runId', 'host', 'agent', 'acquiredAt', 'heartbeatAt'].filter((k) => typeof at(owner, k) === 'string');
+  return fail('lock is not held by this run; run lock.mjs acquire first', 2, { owner: isPlainObj(owner) ? Object.fromEntries(shown.map((k) => [k, owner[k]])) : null });
 }
-function heartbeat(owner) {
+function heartbeat(owner, exit) {
   owner.heartbeatAt = new Date().toISOString();
-  writeInRepo(root, '.ai/.setup.lock/owner.json', JSON.stringify(owner, null, 2) + '\n', { createDirs: false });
+  try {
+    writeInRepo(root, '.ai/.setup.lock/owner.json', JSON.stringify(owner, null, 2) + '\n', { createDirs: false });
+  } catch (e) { fail(`cannot refresh the lock; nothing was changed: ${e.message}`, exit); }
 }
 
 function dirtyPaths() {
-  const r = git(['status', '--porcelain=v1', '-z'], root);
-  return new Set(r.stdout.split('\0').filter(Boolean).map((l) => l.slice(3)));
-}
-
-/** Ensure the target's parent directories are real directories inside the repo, creating them if needed. */
-function ensureParent(rel) {
-  const dir = path.posix.dirname(rel);
-  if (dir !== '.') secureDirRel(root, dir, { create: true });
+  try { return new Set(gitDirtyPaths(root)); } catch (e) {
+    if (!e || e.code !== 'GIT_LISTING') throw e;
+    return failCode(e.code, e.message, 1);
+  }
 }
 
 // ---------------------------------------------------------------- user-content rules
@@ -304,35 +303,19 @@ function onlyAddsBlocks(curText, draftText) {
   return sameJson(trimTrailingBlank(kept), before) ? null : 'draft changes content outside managed blocks';
 }
 
+const DRAFT_NOT_JSON = 'draft .claude/settings.json is not valid JSON';
 /**
- * C6 plan 3.11: true when the draft's hooks value is the current one plus exactly the canonical managed entry E, last in
- * PreToolUse. Order-sensitive throughout (sameJson): E's own key order, its one inner hook, the position of a created
- * PreToolUse or hooks key, and every user hook, option, matcher and event must be exactly as before. Anything else,
- * including a second E, E elsewhere or E with an option, is an ordinary hooks change.
+ * null if the settings draft keeps every user key/value and only appends to permissions.allow/deny; permissionReasons judges
+ * what it appends.
  */
-function canonicalHookAppend(cur, nxt) {
-  const entry = { matcher: RAW_GIT_HOOK.matcher, hooks: [{ type: 'command', command: RAW_GIT_HOOK.command }] };
-  if (!hasOwn(nxt, 'hooks')) return false;
-  if (!hasOwn(cur, 'hooks')) return sameJson(nxt.hooks, { PreToolUse: [entry] });
-  if (!isPlainObj(cur.hooks) || !isPlainObj(nxt.hooks)) return false;
-  if (hasOwn(cur.hooks, 'PreToolUse') && !Array.isArray(cur.hooks.PreToolUse)) return false;
-  const expected = { ...cur.hooks, PreToolUse: [...(cur.hooks.PreToolUse || []), entry] };
-  return sameJson(nxt.hooks, expected);
-}
-
-/**
- * null if the settings draft keeps every user key/value and only appends to permissions.allow/deny. With hookExempt
- * (evaluated only after the reviewed guard is established), the exact canonical hook append is not a user change.
- */
-function settingsPreserved(curText, draftText, hookExempt = false) {
+function settingsPreserved(curText, draftText) {
   let cur; let nxt;
   try { cur = JSON.parse(curText.replace(/^\uFEFF/, '')); } catch { return 'current .claude/settings.json is not valid JSON'; }
-  try { nxt = JSON.parse(draftText.replace(/^\uFEFF/, '')); } catch { return 'draft .claude/settings.json is not valid JSON'; }
+  try { nxt = JSON.parse(draftText.replace(/^\uFEFF/, '')); } catch { return DRAFT_NOT_JSON; }
   if (!isPlainObj(cur) || !isPlainObj(nxt)) return 'settings root must be an object';
   for (const k of new Set([...Object.keys(cur), ...Object.keys(nxt)])) {
     if (k === 'permissions') continue;
     if (k === '$schema' && !('$schema' in cur)) continue; // the merge may add $schema to a file that had none
-    if (k === 'hooks' && hookExempt && canonicalHookAppend(cur, nxt)) continue;
     if (!sameJson(cur[k], nxt[k])) return `draft changes user settings key "${k}"`;
   }
   // A present-but-malformed value is still the user's content: replacing or "repairing" it needs approval.
@@ -357,23 +340,68 @@ function settingsPreserved(curText, draftText, hookExempt = false) {
 }
 
 /**
- * User content protection. Anything the skill does not own may only GAIN new managed blocks; every other change to it
- * (including replacing a pre-existing file) needs the user's explicit --approve-user-content.
+ * Reasons that hold beside any other: a changed shared allow lets Claude act without a prompt, an added deny exception
+ * cancels the rules before it, and a rule repeated after an exception cancels that exception. A created file (cur null) is
+ * compared with an empty one; settingsPreserved never sees it, so a draft that is not JSON gets its reason here.
  */
-function contentReasons(rel, curBuf, draftBuf, entry, hookExempt = false) {
+function permissionReasons(curBuf, draftBuf) {
+  const [cur, draft] = [curBuf === null ? {} : parseJson(curBuf), parseJson(draftBuf)];
+  if (draft === undefined && curBuf === null) return [DRAFT_NOT_JSON];
+  if (cur === undefined || draft === undefined) return [];
+  const list = (v, k) => at(v, 'permissions', k);
+  const reasons = [];
+  if (!sameJson(list(cur, 'allow'), list(draft, 'allow'))) reasons.push('draft changes permissions.allow');
+  const [before, after] = [list(cur, 'deny'), list(draft, 'deny')];
+  const remaining = Array.isArray(before) ? [...before] : [];
+  const added = (Array.isArray(after) ? after : []).filter((r) => {
+    const i = remaining.indexOf(r);
+    if (i >= 0) remaining.splice(i, 1);
+    return i < 0;
+  });
+  if (added.some(isNegation)) reasons.push('draft adds an exception (!) to permissions.deny');
+  if (added.some((r) => Array.isArray(before) && before.includes(r))) reasons.push('draft repeats an entry of permissions.deny');
+  return reasons;
+}
+
+/**
+ * Reasons for installed blocks that the manifest does not vouch for, whatever the draft does with them: commit records
+ * the hashes of the whole file again and would forget the edit or the removal. Block ids only, never a hash or text.
+ */
+function blockReasons(curText, recorded = {}) {
+  const { ids, errors } = outsideContent(curText);
+  if (errors.length) return []; // onlyAddsBlocks refuses broken markers
+  const { hashes } = blockHashes(curText);
+  const edited = ids.filter((id) => !hasOwn(recorded, id) || recorded[id] !== hashes[id]);
+  const removed = Object.keys(recorded).filter((id) => !ids.includes(id));
+  return [
+    ...(edited.length ? [`installed managed blocks were edited or are not recorded: ${edited.join(', ')}`] : []),
+    ...(removed.length ? [`recorded managed blocks were removed from the installed file: ${removed.join(', ')}`] : []),
+  ];
+}
+
+/**
+ * User content protection. Anything the skill does not own may only GAIN new managed blocks; every other change to it
+ * (including replacing a pre-existing file) needs the user's explicit --approve-user-content. So does any write to a
+ * file with an edited, unrecorded or removed block; the vault template is exempt, env-keys.mjs merges it itself.
+ */
+function contentReasons({ target: rel, origin }, curBuf, draftBuf, entry) {
   const reasons = [];
   const curText = curBuf.toString('utf8'); // in-process only; never printed (secret paths included)
   const draft = draftBuf.toString('utf8');
   if (rel === SETTINGS_REL) {
-    const why = settingsPreserved(curText, draft, hookExempt);
+    const why = settingsPreserved(curText, draft);
     if (why) reasons.push(why);
+    reasons.push(...permissionReasons(curBuf, draftBuf));
+  } else if (rel === POLICY_REL) {
+    if (addShippedEntries({ policy: curText, record: entry ?? null, shipped: shippedPolicy() }).edited) reasons.push('the installed policy was edited, or nothing records what setup installed');
   } else if (entry?.ownership === 'full') {
     if (normalizedHash(curText) !== entry.sha256) reasons.push('fully managed file was edited by the user since install');
-  } else if (entry?.ownership === 'merged' && !outsideContent(curText).ids.length) {
-    // Living doc the skill created or already merged: reviewed through the plan diff.
+  } else if (entry?.ownership === 'merged' && !outsideContent(curText).ids.length && !Object.keys(entry.blocks ?? {}).length) {
+    // Living doc without installed or recorded blocks, created or already merged by the skill: reviewed through the plan diff.
   } else {
     const why = onlyAddsBlocks(curText, draft);
     if (why) reasons.push(entry ? why : `${why} (pre-existing file the skill does not own)`);
+    if (origin === 'draft') reasons.push(...blockReasons(curText, entry?.blocks));
   }
   return reasons;
 }
@@ -400,6 +428,12 @@ function inventory() {
   return sources.sort((a, b) => byTarget(a, b) || (a.origin < b.origin ? -1 : a.origin > b.origin ? 1 : 0));
 }
 
+const TEXT = new TextDecoder('utf-8', { fatal: true });
+const isText = (buf) => { if (buf.includes(0)) return false; try { TEXT.decode(buf); return true; } catch { return false; } };
+// Judged on the raw bytes: once decoded with replacement characters, two different files can look equal.
+const readable = (cur, draft) => isText(draft) && (cur === null || isText(cur));
+const notText = (target) => `the installed file or its draft is not UTF-8 text: ${target}; repair the encoding or defer the file`;
+
 const isEnoent = (e) => e && (e.code === 'ENOENT' || /directory missing/.test(e.message));
 
 /** Raw bytes of a run file, or null when absent. Unsafe paths throw; any other read failure is { io }. */
@@ -419,29 +453,31 @@ function projectHash(rel) {
 
 const runFileSha = (name) => { const r = readRunFile(name); return r.io ? undefined : r.buf === null ? null : sha256(r.buf); };
 
-/** The prior manifest, validated by the shared reader; { error } when it is not valid (never its body). */
-function loadPriorManifest() {
-  const r = (() => { try { return { buf: readInRepo(root, MANIFEST_REL) }; } catch (e) { if (isUnsafe(e)) throw e; return isEnoent(e) ? { buf: null } : { io: MANIFEST_REL }; } })();
-  if (r.io) return { io: r.io };
-  if (r.buf === null) return { manifest: null, sha: null };
-  let value;
-  try { value = JSON.parse(r.buf.toString('utf8').replace(/^\uFEFF/, '')); } catch {
-    return { error: { code: 'MANIFEST_INVALID', error: 'MANIFEST_INVALID: invalid manifest' } };
+/** Raw bytes of the installed manifest, or null when absent. */
+function manifestBytes() {
+  try { return readInRepo(root, MANIFEST_REL); } catch (e) {
+    if (isEnoent(e)) return null;
+    throw isUnsafe(e) ? e : Object.assign(e, { ioPath: MANIFEST_REL });
   }
-  try { return { manifest: readManifest(value).manifest, sha: sha256(r.buf) }; } catch (e) {
+}
+const shaOf = (buf) => (buf === null ? null : sha256(buf));
+
+/** The prior manifest, validated by the shared reader; { error } when it is not valid (never its body). */
+function loadPriorManifest(buf = manifestBytes()) {
+  if (buf === null) return { manifest: null, sha: null };
+  const value = parseJson(buf);
+  if (value === undefined) return { error: { code: 'MANIFEST_INVALID', error: 'MANIFEST_INVALID: invalid manifest' } };
+  try { return { manifest: readManifest(value).manifest, sha: sha256(buf) }; } catch (e) {
     if (!Array.isArray(e.issues)) throw e;
     return { error: { code: e.code, error: e.message } };
   }
 }
 
 /**
- * The refusal set (plan 6.2, D2): the shipped spec plus the installed project policy when present, both through C1.
- * The drafted policy is not part of it. A malformed installed policy fails closed with C1's own code and message.
+ * The refusal set: the shipped spec plus the installed project policy when present, both through the policy reader.
+ * The drafted policy is not part of it. A malformed installed policy fails closed with the reader's own code and message.
  */
-function loadRefusalSet() {
-  const { abs } = safeResolve(root, POLICY_REL);
-  let buf = null;
-  try { buf = fs.readFileSync(abs); } catch (e) { if (e.code !== 'ENOENT') return { io: POLICY_REL }; }
+function loadRefusalSet(buf = projectBytes(POLICY_REL)) {
   const policies = [spec];
   if (buf !== null) {
     try { policies.push(parseSecurityPolicy(buf.toString('utf8')).policy); } catch (e) {
@@ -449,75 +485,43 @@ function loadRefusalSet() {
       return { error: { code: e.code, error: e.message } };
     }
   }
-  return { isSecret: (rel) => policies.some((p) => isSecretPath(rel, p)), sha: buf === null ? null : sha256(buf) };
+  return { isSecret: (rel) => policies.some((p) => isSecretPath(rel, p)), sha: shaOf(buf) };
 }
 
-/**
- * Decisions I12-2, I12-2a and I12-4: the policy gate, the C3 workflow gate, the control-file handling and the manifest
- * refusal select targets by exact string, so the check is a conservative match on C1's PQ2 forms. It refuses the
- * spellings that reach the protected file (letter case on a case-insensitive filesystem; on Win32 an NTFS stream suffix
- * after the first ':' of a component, `.ai/security-paths.json::$DATA` or `.ai::$INDEX_ALLOCATION/security-paths.json`)
- * and the spellings that stay distinct files under Node's extended-prefix paths but that other Win32 tools would
- * normalize to it (a trailing ASCII dot or space, `.ai/security-paths.json.`).
- * Each component of a name is compared through the forms C1 uses for PQ2 (security-policy.mjs `alternatives`): its
- * ASCII case fold (A-Z to a-z only; toLowerCase would also fold non-ASCII letters such as the Kelvin sign), the nonempty
- * prefix before its first ':', and both with trailing ASCII dots and spaces removed. A name with the same number of
- * components as a protected target, every component having a form equal to the target's, and a spelling that differs
- * from it, is refused as APPLY_PATH on every platform (elsewhere it is a distinct file nobody needs). 8.3 short names
- * are not modelled (a recorded residual).
- * Protected: the two control files, the manifest and every runtime-unit target of the shipped catalog, taken from the
- * catalog's validated target list alone (never from reading runtime sources, so a missing source cannot empty it). If
- * the catalog itself cannot be read or validated, the check fails closed under `.ai/tools/`: a name whose forms fall
- * under it and whose spelling is not its own canonical form (lowercase ASCII, no trailing dot or space, no ':' in any
- * component) is refused too.
- */
-const asciiFold = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-function trimDotsAndSpaces(s) {
-  let end = s.length;
-  while (end > 0 && (s[end - 1] === '.' || s[end - 1] === ' ')) end--;
-  return s.slice(0, end);
-}
-/** The PQ2 forms of one component under the ASCII fold: itself, the nonempty prefix before ':', both trimmed. */
-function componentForms(component) {
-  const c = asciiFold(component);
-  const colon = c.indexOf(':');
-  const prefix = colon > 0 ? c.slice(0, colon) : null;
-  const out = new Set([c, trimDotsAndSpaces(c)]);
-  if (prefix !== null) { out.add(prefix); out.add(trimDotsAndSpaces(prefix)); }
-  return out;
-}
-const isCanonicalComponent = (c) => c === asciiFold(c) && c === trimDotsAndSpaces(c) && !c.includes(':');
+// The gates select a control file, a runtime target or a retired tool by exact string, so a name that differs from one only
+// by ASCII letter case is refused on every platform. Without a readable catalog no runtime target is known: every name
+// below .ai/tools must then be lower case.
+const asciiFold = (s) => s.replace(/[A-Z]+/g, (c) => c.toLowerCase());
 let protectedCache = null;
 function protectedTargets() {
   if (protectedCache) return protectedCache;
   let units = null;
   try { units = readRuntimeUnits(JSON.parse(fs.readFileSync(path.join(SKILL_DIR, 'data', 'runtime-units.json'), 'utf8'))).units.map((u) => u.target); } catch { units = null; }
-  protectedCache = { targets: [POLICY_REL, SETTINGS_REL, MANIFEST_REL, ...(units || [])], catalogRead: units !== null };
+  protectedCache = { targets: [POLICY_REL, SETTINGS_REL, MANIFEST_REL, ...RETIRED_TOOLS, ...(units || [])], catalogRead: units !== null };
   return protectedCache;
 }
 function isProtectedAlias(t) {
-  const parts = t.split('/');
-  const forms = parts.map(componentForms);
+  const folded = asciiFold(t);
   const { targets, catalogRead } = protectedTargets();
-  const aliasOf = (p) => {
-    const q = p.split('/');
-    return p !== t && q.length === parts.length && q.every((c, i) => forms[i].has(c));
-  };
-  if (targets.some(aliasOf)) return true;
-  // C12-R4: no validated catalog, so no runtime target is known; any non-canonical spelling under .ai/tools/ is refused.
-  return !catalogRead && parts.length > 2 && forms[0].has('.ai') && forms[1].has('tools') && !parts.every(isCanonicalComponent);
+  return targets.some((p) => p !== t && asciiFold(p) === folded) || (!catalogRead && t !== folded && /^\.ai\/tools(?:\/|$)/.test(folded));
 }
 
 /**
- * The per-target checks that need no body (plan 6.2, decision I2-2), shared by prepare, the unprepared review and the
- * prepared review, in one order: path safety (throws, exit 2), a case alias of a protected target (I12-2, before the
- * manifest test and the write scope, so it is the same on every platform), the drafted manifest, the common refusal
- * set, write denial and scope, vault eligibility, the target type. Returns { code, error } for a refusal, else
- * { abs, exists }.
+ * The run area and the lock, which only setup's own functions write, and every name with a component that holds ":" or ends
+ * in a dot or a space: Windows tools can reach another file through it.
+ */
+const isReservedTarget = (t) => /:|[. ](?:\/|$)/.test(t) || /^\.ai\/\.(?:run|setup\.lock)(?:\/|$)/.test(asciiFold(t));
+
+/**
+ * The per-target checks that need no body, shared by prepare, the unprepared review and the
+ * prepared review, in one order: path safety (throws, exit 2), a reserved name, a case alias of a protected target, the
+ * drafted manifest, the common refusal set, write denial and scope, vault eligibility, the target type. Returns
+ * { code, error } for a refusal, else { abs, exists }.
  */
 function checkSource(s, isSecret, mode) {
   const t = s.target;
   try { validateRepoPath(t); } catch { throw Object.assign(new Error('unsafe target'), { unsafePath: `${RUN_REL}/${s.source}` }); }
+  if (isReservedTarget(t)) return { code: 'APPLY_PATH', error: `unsafe path: ${t}` };
   const { abs } = ioTagged(t, () => safeResolve(root, t));
   if (isProtectedAlias(t)) return { code: 'APPLY_PATH', error: `unsafe path: ${t}` };
   if (t === MANIFEST_REL) return { code: 'APPLY_MANIFEST_DRAFT', error: 'the manifest is written by commit, not drafted' };
@@ -535,20 +539,18 @@ function checkSource(s, isSecret, mode) {
 }
 
 /**
- * Plan 4.1 rules for a declared transaction input (structurally valid already): never a case alias of a protected
- * target (I12-2; the canonical spellings, the manifest included, stay legal), never under the run area or the lock,
- * never in the refusal set, never write-denied, always inside the write scope. Shared by prepare and plan loading.
+ * The rules for a declared transaction input (structurally valid already): never a case alias of a protected
+ * target (the exact names, the manifest included, stay legal), never a reserved name, never in the refusal set, never
+ * write-denied, always inside the write scope. Shared by prepare and plan loading.
  */
 function declaredInputRefusal(p, isSecret) {
-  if (isProtectedAlias(p)) return { code: 'APPLY_PATH', error: `unsafe path: ${p}` };
-  const lower = p.toLowerCase();
-  if (['.ai/.run', '.ai/.setup.lock'].some((d) => lower === d || lower.startsWith(`${d}/`)) || isSecret(p)) return { code: 'APPLY_PATH', error: `unsafe path: ${p}` };
+  if (isProtectedAlias(p) || isReservedTarget(p) || isSecret(p)) return { code: 'APPLY_PATH', error: `unsafe path: ${p}` };
   if (matchesAny(p, WRITE_DENYLIST)) return { code: 'APPLY_WRITE_DENIED', error: `write denied by policy: ${p}` };
   if (!matchesAny(p, WRITE_ALLOWLIST)) return { code: 'APPLY_WRITE_SCOPE', error: `write outside documentation scope: ${p}` };
   return null;
 }
 
-// Plan 4.1: the request containers. Values inside them are validated per target by the shared readers.
+// The request containers. Values inside them are validated per target by the shared readers.
 const REQUEST_SHAPES = {
   'ownership.json': isPlainObj,
   'managed-keys.json': isPlainObj,
@@ -568,7 +570,7 @@ const appendOnly = (before, after) => {
 };
 
 /**
- * The per-target metadata requests of the three request files (plan 4.1), shared by prepare and commit's derivation.
+ * The per-target metadata requests of the three request files, shared by prepare and commit's derivation.
  * `known` holds every drafted target and every recorded one; a declared input never makes a target known. Returns the
  * validated requests and the rejections as [target, code, error], first error per target.
  */
@@ -604,7 +606,7 @@ function buildReq(data, known, skip = new Set()) {
 }
 
 /**
- * Plan C3 3.10: the ONE record derivation of prepare and commit (C2 plan 4.1, 4.2 and 4.4, unchanged). Automatic records
+ * The ONE record derivation of prepare and commit. Automatic records
  * of content writes are bookkeeping, never metadata operations; an explicit change of a recorded record, an omission, or
  * explicit keys ownership of an unchanged unrecorded control file is one file operation per target. Nothing is inferred
  * from current target bytes: it reads no file, uses op.action as classified at prepare, and consults a draft body only
@@ -691,7 +693,7 @@ function deriveRecords(priorFiles, ops, req, skip = new Set()) {
     } else if (!write) {
       reasons = [ownershipReason(t), ...(after.omissions !== undefined ? [R_OMIT] : [])];
     } else if (after.omissions !== undefined) {
-      reasons = [R_OMIT]; // C2-P3-1: an omission always needs approval, also as initial metadata of a written target
+      reasons = [R_OMIT]; // an omission always needs approval, also as initial metadata of a written target
     }
     if (reasons) {
       fileOps.push({ kind: 'file', target: t, before: prior, after, requiresApproval: reasons.length > 0, reasons });
@@ -702,12 +704,12 @@ function deriveRecords(priorFiles, ops, req, skip = new Set()) {
 }
 
 /**
- * The manifest to write (C2 plan 3.5, 4.4): prior extension fields, the derived records, the plan's headers. Written only
- * when there is real work; a genuine no-op leaves every manifest byte alone. One manifest operation only for a schema-2
- * conversion or a changed snippet hash of an existing manifest (D4, C2-P3-6). Shared by prepare and commit.
+ * The manifest to write: prior extension fields, the derived records, the plan's headers. Written only
+ * when there is real work; a genuine no-op leaves every manifest byte alone. One manifest operation only for a
+ * changed snippet hash of an existing manifest. Shared by prepare and commit.
  */
 function buildManifest({ prior, files, fileOps, writes, snippet, mode, agents, head, version }) {
-  const manifestChange = Boolean(prior) && (prior.schema === 2 || (snippet !== undefined && snippet !== prior.codexSnippetSha256));
+  const manifestChange = Boolean(prior) && snippet !== undefined && snippet !== prior.codexSnippetSha256;
   const metadataOps = [...fileOps];
   let manifestAfter = null;
   if (writes || metadataOps.length || manifestChange) {
@@ -723,28 +725,15 @@ function buildManifest({ prior, files, fileOps, writes, snippet, mode, agents, h
   return { manifestAfter, metadataOps };
 }
 
-// --------------------------------------------------------------- C3 checks ----
-// A C3 refusal: { target, code, error } as plan 3.12 pins them, carried to the prepare entry, the diff F or the commit F.
-const c3Fail = (target, code, error, extra = {}) => Object.assign(new Error(error), { c3: { target, code, error, ...extra } });
+// --------------------------------------------------------- security checks ----
+// A refusal: { target, code, error }, carried to the prepare entry, the diff failure or the commit failure.
+const c3Fail = (target, code, error) => Object.assign(new Error(error), { c3: { target, code, error } });
 const stripBom = (buf) => buf.toString('utf8').replace(/^\uFEFF/, '');
 const parseJson = (buf) => { try { return JSON.parse(stripBom(buf)); } catch { return undefined; } };
 const at = (v, ...ks) => ks.reduce((o, k) => (isPlainObj(o) && hasOwn(o, k) ? o[k] : undefined), v);
-const mismatch = (t) => c3Fail(t, 'MIGRATION_OUTPUT_MISMATCH', `MIGRATION_OUTPUT_MISMATCH: staged migration output does not match decisions: ${t}`);
-/** A coded pure error at the target plan 3.12 pins for it (its prefixed message kept). */
-function c3FromError(e) {
-  if (e && e.c3) return e;
-  if (!(e instanceof Error) || typeof e.code !== 'string') throw e;
-  const c = e.code;
-  const target = typeof e.target === 'string' ? e.target
-    : c.startsWith('MANIFEST_') ? MANIFEST_REL
-      : c === 'DENY_SETTINGS' ? SETTINGS_REL
-        : c === 'TOOL_CATALOG' ? CATALOG_REL
-          : c.startsWith('MIGRATION_DECISION') || c === 'MIGRATION_REPORT_CHANGED' || c === 'DENY_OWNERSHIP_SELECTION' || c.startsWith('OMISSIONS_') ? DECISIONS
-            : POLICY_REL;
-  return c3Fail(target, c, e.message);
-}
+const mismatch = (t) => c3Fail(t, 'MIGRATION_OUTPUT_MISMATCH', `MIGRATION_OUTPUT_MISMATCH: ${t} is not the computed result of the update; run merge-claude-settings.mjs in a new run`);
 
-/** A project body for C3 evaluation (null when absent). A link is unsafe (exit 2); another read failure is tagged I/O. */
+/** The bytes of a project file (null when absent). A link is unsafe (exit 2); another read failure is tagged I/O. */
 function projectBytes(rel) {
   const { abs } = ioTagged(rel, () => safeResolve(root, rel));
   try { return fs.readFileSync(abs); } catch (e) {
@@ -759,7 +748,7 @@ function targetExists(rel) {
 
 /**
  * The trusted runtime-unit catalog with its source bytes, by target (skill files are trusted, not transaction-bound).
- * `order` keeps the catalog file position for C4's complete-unit check (C4 plan 3.10: first offender in file order).
+ * `order` keeps the catalog file position for the complete-unit check (first offender in file order).
  */
 let catalogCache = null;
 function loadCatalog() {
@@ -776,16 +765,15 @@ function loadCatalog() {
 }
 
 /**
- * C4 plan 3.10, the maintainer-authorized extension of C3's gate: in EVERY plan, ordinary or migration, that creates or
- * modifies a catalog runtime target (or a C1 alias of one), every catalog member must end equal to its CURRENT trusted
- * source by C3's normalized hash (C4-P3-5). Without it an ordinary plan could downgrade the reader of a schema-2 project.
- * Members in catalog file order. An alias op must itself be trusted and never stands in for its canonical member. The
- * canonical candidate is its op (an unchanged op is judged by its installed bytes, I3-2), else an installed target with
- * a bound role: the role is checked first and a protected target is never read (I3-3). Labels, claimed hashes and plan
- * hashes are never consulted. File and hash operations only (Q1: no Git). Throws the c3 TOOL_UNIT_UNREVIEWED refusal.
- *   draftOf(op), curOf(op)  the bound draft and installed bytes        hasInput(t)  t has a bound input role
+ * In every plan that creates or modifies the policy or a catalog runtime target (or an alias of one that the policy matcher knows), every catalog
+ * member must end equal to its CURRENT trusted source by the normalized hash. Without it a plan could leave a reader beside
+ * a policy that it was not reviewed with. Members in catalog file order. An alias op must itself be trusted and never stands
+ * in for its canonical member. The canonical candidate is its op (an unchanged op is judged by its installed bytes), else
+ * an installed target with a bound role: the role is checked first and a protected target is never read. Labels, claimed
+ * hashes and plan hashes are never consulted. Throws the TOOL_UNIT_UNREVIEWED refusal.
+ *   draftOf(op), curOf(op)  the bound draft and installed bytes        read(t)  as for checkSecurityUpdate
  */
-function checkCompleteUnit(ops, { draftOf, curOf, hasInput, isSecret }) {
+function checkCompleteUnit(ops, { draftOf, curOf, read, isSecret }) {
   if (!ops.length) return;
   const units = [...loadCatalog()].sort((a, b) => a.order - b.order);
   const matchers = units.map((u) => {
@@ -794,43 +782,22 @@ function checkCompleteUnit(ops, { draftOf, curOf, hasInput, isSecret }) {
     return (t) => matchesPolicyPath(t, policy);
   });
   const unitOps = units.map((u, i) => ops.filter((o) => matchers[i](o.target)));
-  if (!unitOps.some((list) => list.some((o) => o.action !== 'unchanged'))) return;
+  if (![...unitOps.flat(), ...ops.filter((o) => o.target === POLICY_REL)].some((o) => o.action !== 'unchanged')) return;
   const trusted = (u, buf) => buf !== null && normalizedHash(buf) === normalizedHash(u.src);
   units.forEach((u, i) => {
     const refuse = () => c3Fail(u.target, 'TOOL_UNIT_UNREVIEWED', `TOOL_UNIT_UNREVIEWED: reviewed tool bytes required: ${u.target}`);
     for (const o of unitOps[i]) if (o.target !== u.target && !trusted(u, draftOf(o))) throw refuse();
     const op = unitOps[i].find((o) => o.target === u.target);
     if (op) { if (!trusted(u, op.action === 'unchanged' ? curOf(op) : draftOf(op))) throw refuse(); return; }
-    if (!hasInput(u.target) || isSecret(u.target) || !trusted(u, projectBytes(u.target))) throw refuse();
+    const buf = isSecret(u.target) ? undefined : read(u.target);
+    if (buf === undefined || !trusted(u, buf)) throw refuse();
   });
 }
 
 /**
- * C6 plan 3.11 and C6-P2-4: the guard entrypoint and its core both equal their CURRENT trusted sources under the
- * normalized hash. The candidate is the content op (an unchanged op is judged by its installed bytes); without an op,
- * only an already declared transaction input outside the refusal set is read: no role or binding is added silently.
- * An unsafe path keeps its precedence (throws); any other failure just leaves the exemption unavailable.
- */
-const GUARD_FILES = [['.ai/tools/guard-raw-git.mjs', 'assets/tools/guard-raw-git.mjs'], ['.ai/tools/guard-raw-git-core.mjs', 'assets/tools/guard-raw-git-core.mjs']];
-function hookGuardReviewed(ops, declared, isSecret) {
-  for (const [target, source] of GUARD_FILES) {
-    let trusted;
-    try { trusted = fs.readFileSync(path.join(SKILL_DIR, ...source.split('/'))); } catch { return false; }
-    const op = ops.find((o) => o.target === target);
-    let candidate = null;
-    if (op) candidate = op.action === 'unchanged' ? op.cur : op.draft;
-    else if (declared.has(target) && !isSecret(target)) {
-      try { candidate = projectBytes(target); } catch (e) { if (isUnsafe(e)) throw e; return false; }
-    }
-    if (candidate === null || normalizedHash(candidate) !== normalizedHash(trusted)) return false;
-  }
-  return true;
-}
-
-/**
- * Plan 3.9: a plan with any catalog runtime content target writes the runtime units first (the security-policy helper,
+ * A plan with any catalog runtime content target writes the runtime units first (the security-policy helper,
  * other helpers sorted, entrypoints sorted), then the other content targets in target order, the policy last; the
- * manifest stays last. Any other plan, a policy-only one included, keeps C2's order.
+ * manifest stays last. Any other plan, a policy-only one included, keeps its order.
  */
 function runtimeOrder(ops, units) {
   const unit = new Map(units.map((u) => [u.target, u]));
@@ -840,156 +807,107 @@ function runtimeOrder(ops, units) {
 }
 
 /**
- * Plan 3.9 workflow gate: a create/modify policy draft that parses as a JSON object with numeric schema 2, while some
- * catalog runtime target is installed or staged, needs security-decisions.json. Unchanged policies, schema-1 drafts,
- * metadata-only runs and a project with no runtime consumer are never gated.
+ * The bytes that the prepared review and commit judge and show, read again and compared (absence included) with the bound
+ * hash before anything decodes them. A replacement since bindingDrift is drift, never a verdict on bytes nobody bound.
  */
-function needsMigrationWorkflow(ops, draftOf) {
-  const op = ops.find((o) => o.target === POLICY_REL && (o.action === 'create' || o.action === 'modify'));
-  if (!op) return false;
-  const v = parseJson(draftOf(op));
-  if (!isPlainObj(v) || v.schema !== 2) return false;
-  return loadCatalog().some((u) => ops.some((o) => o.target === u.target) || targetExists(u.target));
-}
-
-/**
- * Decision I12-3: the installed bytes a prepared operation is judged by in the prepared review and at commit, read again
- * and compared (absence included) with the operation's bound precondition, the hash bindingDrift checked. A replacement
- * between that check and the gate is the existing APPLY_DRIFT (exit 4) with the existing drift row, never a verdict on
- * bytes nobody bound.
- */
-function boundCur(o) {
+function boundCur(o, row = { target: o.target, what: DRIFT.target }) {
   const buf = projectBytes(o.target);
-  if ((buf === null ? null : sha256(buf)) !== o.preRawSha) failCode('APPLY_DRIFT', DRIFT_ERROR, 4, { drift: [{ target: o.target, what: DRIFT.target }] });
+  if (shaOf(buf) !== o.preRawSha) failDrift(row);
   return buf;
 }
+function boundRunFile(name, sha, row) {
+  const r = readRunFile(name);
+  if (r.io) throw Object.assign(new Error('unreadable run file'), { ioPath: r.io });
+  if (shaOf(r.buf) !== sha) failDrift(row);
+  return r.buf;
+}
+const boundDraft = (o) => boundRunFile(o.source, o.sourceSha256, { target: o.target, what: DRIFT.source });
+/** A reader of the plan's inputs; undefined for a file that the plan does not bind. */
+const boundInput = (plan) => (t) => { const i = plan.inputs.find((x) => x.target === t); return i && boundCur(i, inputDrift(plan, t)); };
+/** The records after the plan; a plan that writes no manifest keeps the installed ones. */
+const recordsAfter = (plan, prior) => (plan.manifestAfter ?? prior)?.files ?? {};
 
-const POLICY_REGRESSION = 'policy draft is invalid, lowers the schema, or removes installed entries outside the reviewed migration workflow';
 /**
- * C12 plan C12-4: the policy regression gate. Applies only when a policy is installed and the plan creates or modifies
- * it; no policy op, an unchanged one, or no installed policy adds nothing (a fresh draft keeps C2's ordinary handling).
- * Both texts are read through C1, and identities are policyEntryKey of the parsed entries (schema-1 anchors already
- * inferred), compared as sets per collection, so case, order, duplicates and inferred anchors never count as a loss.
- * Refused: a draft C1 rejects (its message and content are never echoed), a lower sourceSchema, the loss of an installed
- * projectPatterns identity (also by moving it into patterns) and, unless the run carries validated migration evidence
- * (prepare and the reviews) or plan.security (commit), the loss of an installed patterns identity: moving it to the
- * project or replacing it with broader coverage is C3's reviewed migration. The installed text is already validated by
- * the refusal set; if it ever failed to read here the gate fails closed. No approval can bypass it. Throws the c3 refusal.
- *   draftOf(op), curOf(op)  the bound draft and installed bytes     reviewedMigration  migration evidence or plan.security
+ * The one check of the policy, the denies and their records, for prepare, both reviews and commit. It runs when the plan
+ * touches any of them, and compares what commit will install with the one result that securityUpdate computes from the
+ * installed files, the manifest and the shipped policy. No approval bypasses it. Returns the lists that the review prints, or
+ * null when the plan has nothing to do with them.
+ *   ops        the content operations with their bound cur and draft bytes
+ *   read(t)    the bytes of a file without an operation: null when absent, undefined when the run does not bind it
+ *   after      the resulting manifest records          prior    the installed manifest or null
+ *   requested  the requested snippet hash or undefined
  */
-function checkPolicyRegression(ops, { draftOf, curOf, reviewedMigration }) {
-  const op = ops.find((o) => o.target === POLICY_REL && (o.action === 'create' || o.action === 'modify'));
-  if (!op) return;
-  const installedBuf = curOf(op);
-  if (installedBuf === null) return;
-  const refuse = () => c3Fail(POLICY_REL, 'APPLY_POLICY_REGRESSION', POLICY_REGRESSION);
-  const read = (buf) => {
-    try { return parseSecurityPolicy(buf.toString('utf8')); } catch (e) {
-      if (e instanceof Error && typeof e.code === 'string' && e.code.startsWith('POLICY_')) return null;
-      throw e;
-    }
+function checkSecurityUpdate({ ops, read, after, prior, requested }) {
+  const files = prior?.files ?? {};
+  const opOf = (t) => ops.find((o) => o.target === t);
+  const isWritten = (t) => (opOf(t)?.action ?? 'unchanged') !== 'unchanged';
+  const denyOf = (v) => { const deny = at(v, 'permissions', 'deny'); return Array.isArray(deny) ? deny : []; };
+  const lists = (records) => {
+    const settings = keysRecord(records[SETTINGS_REL]);
+    return [settings?.managed['permissions.deny'] ?? [], settings?.managed.heldBack ?? [], settings?.omissions?.['permissions.deny'] ?? []];
   };
-  const installed = read(installedBuf);
-  const draft = read(draftOf(op));
-  if (installed === null || draft === null) throw refuse();
-  if (draft.sourceSchema < installed.sourceSchema) throw refuse();
-  const keys = (r, collection) => new Set(r.policy[collection].map((e) => policyEntryKey(e)));
-  const lost = (collection) => { const kept = keys(draft, collection); return [...keys(installed, collection)].some((k) => !kept.has(k)); };
-  if (lost('projectPatterns')) throw refuse();
-  if (!reviewedMigration && lost('patterns')) throw refuse();
+  const managed = lists(files).slice(0, 2).flat();
+  const settingsOp = opOf(SETTINGS_REL);
+  let settings = settingsOp?.cur ? parseJson(settingsOp.cur) : undefined;
+  const settingsDraft = isWritten(SETTINGS_REL) ? parseJson(settingsOp.draft) : undefined;
+  const moved = isWritten(SETTINGS_REL) && managed.some((r) => denyOf(settings).includes(r) !== denyOf(settingsDraft).includes(r));
+  if (!isWritten(POLICY_REL) && requested === undefined && !moved && canonEq([files[POLICY_REL] ?? null, lists(files)], [after[POLICY_REL] ?? null, lists(after)])) return null;
+
+  const installed = (t) => (opOf(t) ? opOf(t).cur : read(t));
+  const settingsBuf = installed(SETTINGS_REL);
+  if (settingsBuf === undefined) throw mismatch(SETTINGS_REL); // not bound: never read
+  if (!settingsOp && settingsBuf !== null) settings = parseJson(settingsBuf);
+  if (settingsBuf !== null && settings === undefined) throw c3Fail(SETTINGS_REL, 'DENY_SETTINGS', 'DENY_SETTINGS: settings permissions must contain string arrays');
+  const policy = installed(POLICY_REL)?.toString('utf8') ?? null;
+  let results;
+  try {
+    results = [false, true].map((overrideUserExceptions) => securityUpdate({ policy, settings, files, shipped: shippedPolicy(), overrideUserExceptions }));
+  } catch (e) {
+    if (typeof e?.code !== 'string') throw e;
+    throw c3Fail(e.code === 'DENY_SETTINGS' ? SETTINGS_REL : POLICY_REL, e.code, e.message);
+  }
+
+  const [{ policy: computed, managed: entries, codexSnippetSha256 }] = results;
+  const policyBuf = isWritten(POLICY_REL) ? opOf(POLICY_REL).draft : installed(POLICY_REL);
+  if (policyBuf === null || normalizeText(policyBuf) !== normalizeText(computed)) throw mismatch(POLICY_REL);
+  const record = after[POLICY_REL];
+  const before = files[POLICY_REL];
+  const kind = before?.ownership ?? (policy === null ? 'full' : 'merged');
+  if (!canonEq(record?.omissions ?? null, before?.omissions ?? null) || !(isWritten(POLICY_REL)
+    ? record?.ownership === kind && (kind !== 'full' || record.sha256 === normalizedHash(computed)) && (kind !== 'keys' || canonEq(record.managed, entries))
+    : canonEq(record ?? null, before ?? null))) throw mismatch(POLICY_REL);
+
+  const deny = denyOf(isWritten(SETTINGS_REL) ? settingsDraft : settings);
+  const update = results.find((r) => canonEq([deny, lists(after)], [
+    r.deny.settings.permissions?.deny ?? [], [r.deny.managed['permissions.deny'], r.deny.managed.heldBack, lists(files)[2]],
+  ]));
+  if (!update) throw mismatch(SETTINGS_REL);
+  if ((requested ?? prior?.codexSnippetSha256) !== codexSnippetSha256) throw mismatch('manifest-metadata.json');
+
+  const { added, omitted, ownerDeleted, coveredByProject, unchanged } = update;
+  const { report } = update.deny;
+  return {
+    policy: { added, omitted, ownerDeleted, coveredByProject, unchanged },
+    deny: { added: report.added, heldBack: report.heldBack, conflicts: report.conflicts, ownerDeleted: report.ownerDeleted, alreadyPresent: report.alreadyPresent.length, retained: report.retained.length },
+    codexSnippetSha256,
+  };
 }
 
-function shippedPolicies() {
-  try {
-    const b = fs.readFileSync(path.join(SKILL_DIR, 'data', 'secret-paths-v2.0.0.json'));
-    const d = fs.readFileSync(path.join(SKILL_DIR, 'data', 'secret-paths.json'));
-    return { baselinePolicy: JSON.parse(stripBom(b)), baselineSha256: normalizedHash(b), desiredPolicy: JSON.parse(stripBom(d)), desiredSha256: normalizedHash(d) };
-  } catch { throw c3Fail(POLICY_REL, 'MIGRATION_BASELINE_INVALID', 'MIGRATION_BASELINE_INVALID: shipped policy baseline is unavailable or invalid'); }
+/** env-keys.mjs's record of one merge: { buf, hashes }; hashes is null when the record is absent or malformed. */
+function readTemplateRecord() {
+  const r = readRunFile(TEMPLATE_RECORD);
+  if (r.io) throw Object.assign(new Error('unreadable template record'), { ioPath: r.io });
+  const v = r.buf === null ? undefined : parseJson(r.buf);
+  const valid = isPlainObj(v) && v.schema === 1 && [v.templateSha256, v.stagedSha256].every((x) => typeof x === 'string' && HEX64.test(x));
+  return { buf: r.buf, hashes: valid ? v : null };
 }
+/** true when both raw hashes are the recorded ones: the merge read these installed bytes and staged these. */
+const templateMatches = (record, installedSha, stagedSha) => record.hashes !== null
+  && record.hashes.templateSha256 === installedSha && record.hashes.stagedSha256 === stagedSha;
+const isTemplateOp = (o) => o.origin === 'vault' && ENV_TEMPLATE_RE.test(o.target);
 
-/**
- * Plan 3.8: the ONE migration snapshot of prepare and both reviews. Recomputes the report, the resolved policy, its
- * controls and the deny merge from the bound project and run inputs and the currently trusted skill files (exactly what
- * migrate-security-paths.mjs stage computes), checks every staged C3 projection in the pinned order (policy, settings,
- * the request files in their fixed order, runtime targets sorted), then the tool unit. Returns the review evidence.
- *   ops      content ops with their cur and draft buffers        data      request name -> parsed value or null
- *   prior    the validated prior manifest or null                hasInput  target -> declared or bound input
- *   isSecret the shipped plus installed refusal set; a protected settings or runtime path is never read (I3-3)
- *   prepared true in the prepared review, where a target without a bound role is never read
- * Decision I3-4: the catalog is loaded only after the decisions and the non-runtime projections are checked.
- */
-function securityEvidence({ decisionsBuf, ops, data, prior, hasInput, isSecret, prepared }) {
-  const decisions = parseJson(decisionsBuf);
-  if (decisions === undefined) throw c3Fail(DECISIONS, 'MIGRATION_DECISIONS', 'MIGRATION_DECISIONS: invalid security migration decisions');
-  const opOf = new Map(ops.map((o) => [o.target, o]));
-  const guard = (t) => { if (isSecret(t)) throw c3Fail(t, 'MIGRATION_PROTECTED_INPUT', `migration input is protected by the security policy: ${t}`); };
-  let report; let resolved; let controls; let merged;
-  try {
-    const policyBuf = projectBytes(POLICY_REL);
-    const input = { policy: policyBuf === null ? null : JSON.parse(stripBom(policyBuf)), manifest: prior ? JSON.parse(JSON.stringify(prior)) : null, ...shippedPolicies() };
-    report = classifySecurityMigration(input);
-    resolved = resolveSecurityMigration(input, decisions);
-    controls = renderSecurityControls(resolved.policy);
-  } catch (e) { throw c3FromError(e); }
-
-  guard(SETTINGS_REL);
-  if (prepared && !opOf.has(SETTINGS_REL) && !hasInput(SETTINGS_REL)) throw mismatch(SETTINGS_REL);
-  const settingsBuf = opOf.has(SETTINGS_REL) ? opOf.get(SETTINGS_REL).cur : projectBytes(SETTINGS_REL);
-  let settings = { $schema: 'https://json.schemastore.org/claude-code-settings.json' };
-  if (settingsBuf !== null) settings = parseJson(settingsBuf);
-  if (settings === undefined) throw c3Fail(SETTINGS_REL, 'DENY_SETTINGS', 'DENY_SETTINGS: settings permissions must contain string arrays');
-  const srec = prior && prior.files[SETTINGS_REL] && prior.files[SETTINGS_REL].ownership === 'keys' ? prior.files[SETTINGS_REL] : null;
-  const priorDenyOmissions = (srec && srec.omissions && srec.omissions['permissions.deny']) || [];
-  try {
-    merged = mergeManagedDenies({
-      settings, managed: srec ? srec.managed : {}, policy: resolved.policy,
-      omissions: { ...((srec && srec.omissions) || {}), 'permissions.deny': decisions.denyOmissions },
-      dropOwnership: decisions.dropDenyOwnership, overrideUserExceptions: decisions.overrideUserExceptions,
-    });
-  } catch (e) { throw c3FromError(e); }
-  const settingsChanged = settingsBuf === null || JSON.stringify(merged.settings) !== JSON.stringify(settings);
-  const denyOf = (v) => (Array.isArray(at(v, 'permissions', 'deny')) ? v.permissions.deny : []);
-  const draftJson = (t) => (opOf.has(t) && opOf.get(t).origin === 'draft' ? parseJson(opOf.get(t).draft) : undefined);
-
-  if (!canonEq(draftJson(POLICY_REL), resolved.policy)) throw mismatch(POLICY_REL);
-  if (opOf.has(SETTINGS_REL)) { const v = draftJson(SETTINGS_REL); if (v === undefined || !canonEq(denyOf(v), denyOf(merged.settings))) throw mismatch(SETTINGS_REL); }
-  else if (settingsChanged || !hasInput(SETTINGS_REL)) throw mismatch(SETTINGS_REL);
-  const own = data['ownership.json'];
-  if (at(own, POLICY_REL) !== 'keys' || at(own, SETTINGS_REL) !== 'keys') throw mismatch('ownership.json');
-  const mk = data['managed-keys.json'];
-  if (!canonEq(at(mk, POLICY_REL), resolved.managed) || !canonEq(at(mk, SETTINGS_REL, 'permissions.deny'), merged.managed['permissions.deny'])
-    || !canonEq(at(mk, SETTINGS_REL, 'heldBack'), merged.managed.heldBack)) throw mismatch('managed-keys.json');
-  // An omission request is staged only for a real change; an existing (even empty) container is kept, never dropped.
-  const prec = prior && prior.files[POLICY_REL];
-  const needPolicy = resolved.omissions.patterns.length > 0 || Boolean(prec && prec.ownership === 'keys' && hasOwn(prec, 'omissions'));
-  const needDeny = !canonEq(decisions.denyOmissions, priorDenyOmissions);
-  const gotPolicy = at(data['omissions.json'], POLICY_REL);
-  const gotDeny = at(data['omissions.json'], SETTINGS_REL, 'permissions.deny');
-  if ((gotPolicy === undefined ? needPolicy : !canonEq(gotPolicy, { patterns: resolved.omissions.patterns }))
-    || (gotDeny === undefined ? needDeny : !canonEq(gotDeny, decisions.denyOmissions))) throw mismatch('omissions.json');
-  if (at(data['manifest-metadata.json'], 'codexSnippetSha256') !== sha256(Buffer.from(controls.codexSnippet, 'utf8'))) throw mismatch('manifest-metadata.json');
-
-  // Runtime units: a staged draft must be the trusted source; a target without one must be bound and already reviewed.
-  // Decision I3-2: only a create or modify op is a planned candidate; an unchanged op is judged by the installed bytes.
-  const toolUnit = loadCatalog().map((u) => {
-    guard(u.target);
-    const op = opOf.get(u.target);
-    let installed;
-    if (op) {
-      if (normalizedHash(op.draft) !== normalizedHash(u.src)) throw mismatch(u.target);
-      installed = op.cur;
-    } else {
-      if (!hasInput(u.target)) throw mismatch(u.target);
-      installed = projectBytes(u.target);
-      if (installed === null || normalizedHash(installed) !== normalizedHash(u.src)) throw mismatch(u.target);
-    }
-    return {
-      source: u.source, target: u.target, role: u.role, policySchemas: [...u.policySchemas], reviewedSha256: normalizedHash(u.src),
-      installedSha256: installed === null ? null : normalizedHash(installed), plannedSha256: op && op.action !== 'unchanged' ? normalizedHash(op.draft) : null,
-    };
-  });
-  try { checkSecurityToolUnit(toolUnit, resolved.policy.schema); } catch (e) { throw c3FromError(e); }
-  return { report, controls, deny: merged.report, toolUnit };
+function readableVersion() {
+  return skillVersion() ?? failCode('APPLY_SKILL_VERSION', VERSION_UNREADABLE, 3);
 }
 
 /**
@@ -1008,14 +926,18 @@ function analyze(mode, approvals = new Set()) {
   const ioReject = (target, ioPath) => reject(target, 'APPLY_INPUT_IO', `cannot read transaction input: ${ioPath}`, { ioPath });
   const done = () => ({ entries: [...entries.values()].sort(byTarget) });
 
+  // Before any project file: a skill without a version cannot be compared with the project and would record a bad one.
+  const running = readableVersion();
+  if (compareVersions(running, running) === null) failCode('APPLY_SKILL_VERSION', 'the VERSION of this skill is not a version: install the skill again', 3);
   const sources = inventory();
   const priorState = loadPriorManifest();
-  if (priorState.io) { ioReject(MANIFEST_REL, priorState.io); return done(); }
   if (priorState.error) { reject(MANIFEST_REL, priorState.error.code, priorState.error.error, { control: true }); return done(); }
+  const older = priorState.manifest && recordedVersionIssue(priorState.manifest.skillVersion, running);
+  if (older) { reject(MANIFEST_REL, 'APPLY_SKILL_OLDER', older, { control: true }); return done(); }
   const priorFiles = priorState.manifest ? priorState.manifest.files : {};
   const refusal = loadRefusalSet();
-  if (refusal.io) { ioReject(POLICY_REL, refusal.io); return done(); }
   if (refusal.error) { reject(POLICY_REL, refusal.error.code, refusal.error.error, { control: true }); return done(); }
+  if (policyMissing(priorState.manifest, refusal.sha)) { reject(POLICY_REL, 'APPLY_POLICY_MISSING', POLICY_MISSING, { control: true }); return done(); }
   const { isSecret } = refusal;
 
   // Request files: presence and raw bytes are bound; a parse error never echoes the bytes or the parser.
@@ -1072,8 +994,7 @@ function analyze(mode, approvals = new Set()) {
   // Bodies and content operations.
   const dirty = mode === 'prepare' ? dirtyPaths() : new Set();
   const ops = [];
-  // C6 plan 3.11: the settings reasons with the canonical hook append exempt, applied only once the guard is reviewed.
-  let hookExemptReasons = null;
+  let templateRecordSha = null;
   for (const s of sources) {
     const t = s.target;
     if (entries.has(t) || !s.abs) continue;
@@ -1081,13 +1002,18 @@ function analyze(mode, approvals = new Set()) {
     if (s.exists) { try { cur = fs.readFileSync(s.abs); } catch { ioReject(t, t); continue; } }
     let draft;
     try { draft = readInRepo(root, `${RUN_REL}/${s.source}`); } catch (e) { if (isUnsafe(e)) throw e; ioReject(t, `${RUN_REL}/${s.source}`); continue; }
+    if (!readable(cur, draft)) { reject(t, 'APPLY_DIFF_TEXT', notText(t)); continue; }
+    if (isTemplateOp(s)) {
+      // The draft replaces the whole template, so it must come from a merge of exactly the installed bytes.
+      const record = readTemplateRecord();
+      if (!templateMatches(record, cur === null ? null : sha256(cur), sha256(draft))) { reject(t, 'APPLY_TEMPLATE_STALE', TEMPLATE_STALE); continue; }
+      templateRecordSha = sha256(record.buf);
+    }
     const secret = isSecret(t);
     const action = cur === null ? 'create' : normalizeText(cur) === normalizeText(draft) ? 'unchanged' : 'modify';
-    const reasons = action === 'modify' ? contentReasons(t, cur, draft, priorFiles[t]) : [];
-    if (t === SETTINGS_REL && reasons.length) {
-      const exempt = contentReasons(t, cur, draft, priorFiles[t], true);
-      if (!sameJson(exempt, reasons)) hookExemptReasons = exempt;
-    }
+    const reasons = action === 'modify' ? contentReasons(s, cur, draft, priorFiles[t])
+      : action === 'create' && s.origin === 'draft' && hasOwn(priorFiles, t) ? ['recorded file is missing from the project'] : [];
+    if (t === SETTINGS_REL && action === 'create') reasons.push(...permissionReasons(null, draft));
     ops.push({
       target: t,
       origin: s.origin,
@@ -1105,47 +1031,43 @@ function analyze(mode, approvals = new Set()) {
     });
   }
 
-  // Manifest records (plan 4.1, 4.2, 4.4; C3 3.10): the one derivation commit repeats.
+  // Manifest records: the one derivation commit repeats.
   const derived = deriveRecords(priorFiles, ops, req, new Set(entries.keys()));
   for (const [t, code, error] of derived.rejects) reject(t, code, error);
   const { files, fileOps, metaReasons } = derived;
 
-  // C3 (plan 3.8, 3.9, 3.12), after C2's structural checks and before approvals: the schema-2 workflow gate, the one
-  // migration snapshot when security-decisions.json exists, and the runtime-first operation order. A C3 refusal stops
-  // here, before any approval is evaluated.
+  // After the structural checks and before approvals: the computed update, the complete tool unit and the runtime-first
+  // operation order. A refusal stops here, before any approval is evaluated.
   let security = null;
   let ordered = ops;
+  const judged = new Map(); // the hash of each input without an operation, from the bytes that the checks judged
   if (!entries.size) {
     try {
-      const dec = readRunFile(DECISIONS);
-      if (dec.io) throw c3Fail(DECISIONS, 'APPLY_INPUT_IO', `cannot read transaction input: ${dec.io}`, { ioPath: dec.io });
-      const declaredSet = new Set(declared);
-      if (dec.buf === null) {
-        if (needsMigrationWorkflow(ops, (o) => o.draft)) throw c3Fail(POLICY_REL, 'MIGRATION_REQUIRED', MIGRATION_REQUIRED);
-      } else {
-        const evidence = securityEvidence({ decisionsBuf: dec.buf, ops, data: reqData, prior: priorState.manifest, hasInput: (t) => declaredSet.has(t), isSecret, prepared: false });
-        security = { decisionsSha256: sha256(dec.buf), evidence };
-      }
-      // C12 plan C12-4: after the workflow gate or the validated evidence, before the complete-unit check and approvals.
-      checkPolicyRegression(ops, { draftOf: (o) => o.draft, curOf: (o) => o.cur, reviewedMigration: security !== null });
-      // C4 plan 3.10 step 4: after C3's checks, before approvals and any write-producing prepare work.
-      checkCompleteUnit(ops, { draftOf: (o) => o.draft, curOf: (o) => o.cur, hasInput: (t) => declaredSet.has(t), isSecret });
+      const read = (t) => {
+        if (t !== POLICY_REL && !declared.includes(t)) return undefined;
+        const buf = projectBytes(t);
+        judged.set(t, shaOf(buf));
+        return buf;
+      };
+      security = checkSecurityUpdate({
+        ops, read, after: files, prior: priorState.manifest,
+        requested: reqData['manifest-metadata.json']?.codexSnippetSha256,
+      });
+      checkCompleteUnit(ops, { draftOf: (o) => o.draft, curOf: (o) => o.cur, read, isSecret });
       if (mode === 'prepare' && ops.length) ordered = runtimeOrder(ops, loadCatalog());
     } catch (e) {
       if (!e || !e.c3) throw e;
-      reject(e.c3.target, e.c3.code, e.c3.error, { control: true, ...(e.c3.ioPath ? { ioPath: e.c3.ioPath } : {}) });
+      reject(e.c3.target, e.c3.code, e.c3.error, { control: true });
       return done();
-    }
-    // C6 plan 3.11: after the safe body reads and the C3/C4 checks, before approvals. The exact canonical hook append is
-    // no user change only when the guard it points at is reviewed; otherwise the normal hooks reason stays.
-    const settingsOp = ops.find((o) => o.target === SETTINGS_REL);
-    if (mode === 'prepare' && hookExemptReasons && settingsOp && hookGuardReviewed(ops, new Set(declared), isSecret)) {
-      settingsOp.userContentReasons = hookExemptReasons;
-      settingsOp.userContentChange = hookExemptReasons.length > 0;
     }
   }
 
-  // Approvals (plan 4.5): one path approval covers content and metadata reasons; anything else is refused by name.
+  // No source check saw a metadata target without a content operation, and its file is hashed below.
+  for (const { target: t } of fileOps) {
+    if (!ops.some((o) => o.target === t) && isSecret(t)) reject(t, 'APPLY_SECRET_TARGET', 'metadata changes may not target secret-pattern paths');
+  }
+
+  // Approvals: one path approval covers content and metadata reasons; anything else is refused by name.
   if (mode === 'prepare') {
     const need = new Map();
     for (const o of ops) if (o.userContentChange && !entries.has(o.target)) need.set(o.target, { content: o.userContentReasons, meta: [] });
@@ -1169,12 +1091,12 @@ function analyze(mode, approvals = new Set()) {
     if (!bound.has(POLICY_REL)) bound.set(POLICY_REL, refusal.sha);
     for (const t of [...fileOps.map((m) => m.target), ...declared]) {
       if (bound.has(t)) continue;
-      const h = projectHash(t);
+      const h = judged.has(t) ? { sha: judged.get(t) } : projectHash(t);
       if (h.io) ioReject(t, h.io); else bound.set(t, h.sha);
     }
     if (entries.size) return done();
   }
-  return { entries: [], ops: ordered, fileOps, files, prior: priorState.manifest, priorSha: priorState.sha, requests, sources, bound, isSecret, security };
+  return { entries: [], ops: ordered, fileOps, files, prior: priorState.manifest, priorSha: priorState.sha, requests, sources, bound, isSecret, security, templateRecordSha, version: running };
 }
 
 // ------------------------------------------------------------- plan reading ----
@@ -1183,7 +1105,8 @@ const isStrArr = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string'
 const isRepoPath = (v) => { try { validateRepoPath(v); return true; } catch { return false; } };
 const validOp = (o) => isPlainObj(o) && isRepoPath(o.target) && (o.origin === 'draft' || o.origin === 'vault')
   && o.source === `${o.origin === 'vault' ? 'vault/files' : 'drafts'}/${o.target}` && typeof o.sourceSha256 === 'string' && HEX64.test(o.sourceSha256)
-  && ['create', 'modify', 'unchanged'].includes(o.action) && isHexOrNull(o.preRawSha) && (o.eol === '\n' || o.eol === '\r\n');
+  && ['create', 'modify', 'unchanged'].includes(o.action) && isHexOrNull(o.preRawSha) && (o.eol === '\n' || o.eol === '\r\n')
+  && (o.action === 'create') === (o.preRawSha === null); // the review and commit trust the action
 const validMetaOp = (m) => isPlainObj(m) && (m.kind === 'file' ? isRepoPath(m.target) : m.kind === 'manifest' && m.target === MANIFEST_REL)
   && (m.before === null || isPlainObj(m.before)) && isPlainObj(m.after) && typeof m.requiresApproval === 'boolean' && isStrArr(m.reasons);
 function validPlan(p) {
@@ -1193,46 +1116,37 @@ function validPlan(p) {
   if (!Array.isArray(p.ops) || !p.ops.every(validOp) || !Array.isArray(p.metadataOps) || !p.metadataOps.every(validMetaOp)) return false;
   if (!Array.isArray(p.inputs) || !p.inputs.every((i) => isPlainObj(i) && isRepoPath(i.target) && isHexOrNull(i.preRawSha))) return false;
   if (!Array.isArray(p.sourceInventory) || !p.sourceInventory.every((s) => isPlainObj(s) && isRepoPath(s.target) && (s.origin === 'draft' || s.origin === 'vault'))) return false;
-  // Work and the manifest to write go together: a plan with work always carries the exact manifest (plan 4.3).
+  // Work and the manifest to write go together: a plan with work always carries the exact manifest.
   const work = p.ops.some((o) => o.action !== 'unchanged') || p.metadataOps.length > 0;
   if (work !== (p.manifestAfter !== null)) return false;
   if (p.manifestAfter !== null) { try { if (readManifest(p.manifestAfter).sourceSchema !== 3) return false; } catch { return false; } }
-  // C3 plan 3.8: the only optional field is security, exactly { decisionsSha256 }; no plan-supplied decision path.
-  if (hasOwn(p, 'security') && !(isPlainObj(p.security) && Object.keys(p.security).length === 1 && typeof p.security.decisionsSha256 === 'string' && HEX64.test(p.security.decisionsSha256))) return false;
+  // A staged template and the binding of its merge record go together.
+  if (p.ops.some(isTemplateOp) !== hasOwn(p, 'templateRecordSha256')) return false;
+  if (hasOwn(p, 'templateRecordSha256') && !(typeof p.templateRecordSha256 === 'string' && HEX64.test(p.templateRecordSha256))) return false;
   return true;
 }
-/** Plan 4.6 step 4: a pre-C2 plan is APPLY_PLAN_SCHEMA, a malformed one APPLY_PLAN_INVALID (exit 1); another run's is exit 4. */
+/** A plan of another format is APPLY_PLAN_SCHEMA, a malformed one APPLY_PLAN_INVALID (exit 1); another run's is exit 4. */
 function loadPlan(buf) {
   let plan;
-  try { plan = JSON.parse(buf.toString('utf8')); } catch { failCode('APPLY_PLAN_INVALID', 'invalid prepared plan; run prepare again', 1); }
-  if (!isPlainObj(plan)) failCode('APPLY_PLAN_INVALID', 'invalid prepared plan; run prepare again', 1);
+  try { plan = JSON.parse(buf.toString('utf8')); } catch { failCode('APPLY_PLAN_INVALID', PLAN_INVALID, 1); }
+  if (!isPlainObj(plan)) failCode('APPLY_PLAN_INVALID', PLAN_INVALID, 1);
   if (plan.planSchema !== 2) failCode('APPLY_PLAN_SCHEMA', 'unsupported prepared plan; run prepare again', 1);
-  if (!validPlan(plan) || !validBindings(plan)) failCode('APPLY_PLAN_INVALID', 'invalid prepared plan; run prepare again', 1);
+  if (!validPlan(plan) || !validBindings(plan)) failCode('APPLY_PLAN_INVALID', PLAN_INVALID, 1);
   if (plan.runId !== runId) fail('plan belongs to another run', 4);
   return plan;
 }
 
-// The refusal set for plan checks, loaded once per process. An unreadable installed policy is an input failure; a
-// malformed one fails closed with C1's own code, as in the unprepared review.
-let refusalCache = null;
-function requireRefusalSet() {
-  if (refusalCache) return refusalCache;
-  const r = loadRefusalSet();
-  if (r.io) failIo(r.io);
-  if (r.error) failCode(r.error.code, r.error.error, 3, { target: POLICY_REL });
-  refusalCache = r;
-  return r;
-}
+// The refusal set for plan checks, from the bytes that checkControls compared with the plan.
+let planRefusal = null;
 
 /**
- * Decisions I2-4, I2-5, I2-8 and I2-9: plan.json is run-local, and diff (unlike commit) knows no approved hash, so the
+ * plan.json is run-local, and diff (unlike commit) knows no approved hash, so the
  * bindings it names are checked before any of them is hashed. Every embedded request value passes the reader prepare
  * used on it; inputs are unique; a content op is bound with its own preRawSha; a file metadata op targets a content op
  * or a control file; and the input targets are exactly what prepare binds: content and file-metadata targets, the
- * installed policy, and the declared inputs other than the manifest. Reads nothing but the policy.
+ * installed policy, and the declared inputs other than the manifest. Reads nothing; checkControls adds the policy.
  */
 function validBindings(plan) {
-  const { isSecret } = requireRefusalSet();
   const md = plan.metadata;
   for (const [name, k] of REQUESTS) {
     const v = md[k];
@@ -1250,7 +1164,7 @@ function validBindings(plan) {
     throw e;
   }
   const declared = md.transactionInputs || [];
-  if (new Set(declared).size !== declared.length || !declared.every((p) => isRepoPath(p) && !declaredInputRefusal(p, isSecret))) return false;
+  if (new Set(declared).size !== declared.length || !declared.every((p) => isRepoPath(p) && !declaredInputRefusal(p, () => false))) return false;
 
   const bound = new Map();
   for (const i of plan.inputs) { if (bound.has(i.target)) return false; bound.set(i.target, i.preRawSha); }
@@ -1262,8 +1176,13 @@ function validBindings(plan) {
   return bound.size === expected.size && [...expected].every((t) => bound.has(t));
 }
 
+/** The drift row of one bound input: a target of the plan or a declared input. */
+const inputDrift = (plan, target) => ({
+  target, what: [...plan.ops, ...plan.metadataOps].some((o) => o.target === target) ? DRIFT.target : DRIFT.input,
+});
+
 /**
- * Rechecks every binding of a prepared plan (plan 5.3) and returns the drift rows, in category order: the source
+ * Rechecks every binding of a prepared plan and returns the drift rows, in category order: the source
  * inventory, targets and inputs by target, source bodies by target, request files in file order, the manifest. A link
  * or junction throws instead (exit 2 before any drift report). Shared by diff and commit.
  */
@@ -1273,124 +1192,288 @@ function bindingDrift(plan) {
   const now = inventory();
   const present = new Set(now.map(key));
   if (!sameJson(now.map(key).sort(), plan.sourceInventory.map(key).sort())) rows.push({ target: RUN_REL, what: DRIFT.inventory });
-  const targetRole = new Set([...plan.ops.map((o) => o.target), ...plan.metadataOps.filter((m) => m.kind === 'file').map((m) => m.target)]);
   for (const input of [...plan.inputs].sort(byTarget)) {
     const h = projectHash(input.target);
-    if (h.io || h.sha !== input.preRawSha) rows.push({ target: input.target, what: targetRole.has(input.target) ? DRIFT.target : DRIFT.input });
+    if (h.io || h.sha !== input.preRawSha) rows.push(inputDrift(plan, input.target));
   }
   for (const op of [...plan.ops].sort(byTarget)) {
     if (!present.has(key(op))) continue; // a removed source is reported once, by the inventory row
     const r = readRunFile(op.source);
     if (r.io || r.buf === null || sha256(r.buf) !== op.sourceSha256) rows.push({ target: op.target, what: DRIFT.source });
   }
+  const template = plan.ops.find(isTemplateOp);
+  if (template) {
+    const record = readTemplateRecord();
+    if (record.buf === null || sha256(record.buf) !== plan.templateRecordSha256) rows.push({ target: TEMPLATE_RECORD, what: DRIFT.record });
+    // Both raw hashes again, from disk: the hashes in the plan's own operation are no proof of what the merge read.
+    else if (!rows.some((r) => r.target === template.target) && !templateMatches(record, projectHash(template.target).sha, runFileSha(template.source))) {
+      rows.push({ target: template.target, what: DRIFT.template });
+    }
+  }
   for (const [name, k] of REQUESTS) if (runFileSha(name) !== plan.metadata[`${k}Sha256`]) rows.push({ target: name, what: DRIFT.request });
   const m = projectHash(MANIFEST_REL);
   if (m.io || m.sha !== plan.manifestPreRawSha) rows.push({ target: MANIFEST_REL, what: DRIFT.manifest });
-  // C3 plan 3.8: one final row when the fixed decisions file's presence or raw bytes differ from the optional binding.
-  // An unreadable decisions file is an input failure, not drift.
-  const dec = readRunFile(DECISIONS);
-  if (dec.io) throw Object.assign(new Error('unreadable security decisions'), { ioPath: dec.io });
-  if ((dec.buf === null ? null : sha256(dec.buf)) !== (plan.security ? plan.security.decisionsSha256 : null)) rows.push({ target: DECISIONS, what: 'security decisions changed since prepare' });
   return rows;
 }
 
-// ------------------------------------------------------------------ review ----
-const TEXT = new TextDecoder('utf-8', { fatal: true });
-const isText = (buf) => { if (buf.includes(0)) return false; try { TEXT.decode(buf); return true; } catch { return false; } };
-
-/** Plan 6.5: one deterministic full-file replacement hunk over normalized text, labels JSON-quoted. */
-function textDiff(target, oldBuf, newBuf) {
-  const lines = (b) => normalizeText(b).split('\n').slice(0, -1);
-  const o = oldBuf === null ? [] : lines(oldBuf);
-  const n = lines(newBuf);
-  const head = oldBuf === null ? '--- /dev/null' : `--- ${JSON.stringify(`a/${target}`)}`;
-  return [head, `+++ ${JSON.stringify(`b/${target}`)}`, `@@ -${oldBuf === null ? 0 : 1},${o.length} +1,${n.length} @@`, ...o.map((l) => `-${l}`), ...n.map((l) => `+${l}`)].join('\n') + '\n';
+/**
+ * Shared by the prepared review and commit, before any other project file or draft is opened: the policy and the manifest
+ * must be the ones the plan is bound to, because only then does the installed policy say what is protected. One read gives
+ * the hash and the content of each. Then no input that no other check covers may be protected. Returns the manifest.
+ */
+function checkControls(plan) {
+  const [policy, manifest] = [projectBytes(POLICY_REL), manifestBytes()];
+  const drift = [];
+  if (shaOf(policy) !== plan.inputs.find((i) => i.target === POLICY_REL).preRawSha) drift.push(inputDrift(plan, POLICY_REL));
+  if (shaOf(manifest) !== plan.manifestPreRawSha) drift.push({ target: MANIFEST_REL, what: DRIFT.manifest });
+  if (drift.length) failDrift(...drift);
+  planRefusal = loadRefusalSet(policy);
+  if (planRefusal.error) failCode(planRefusal.error.code, planRefusal.error.error, 3, { target: POLICY_REL });
+  const content = new Set(plan.ops.map((o) => o.target));
+  const others = [...(plan.metadata.transactionInputs || []), ...plan.metadataOps.map((m) => m.target).filter((t) => t !== MANIFEST_REL && !content.has(t))];
+  if (others.some(planRefusal.isSecret)) failCode('APPLY_PLAN_INVALID', PLAN_INVALID, 1);
+  return loadPriorManifest(manifest).manifest ?? null;
 }
 
-/** File and vault reports. Vault files are shown only as key names and value classifications, never as text. */
-function renderReview(ops) {
+// ------------------------------------------------------------------ review ----
+const CONTEXT = 3;
+const MAX_CELLS = 4_000_000; // line pairs to compare (16 MiB); above it the whole old and the whole new text are shown
+
+/** Rows [sign, line] that turn the lines `o` into `n`: a longest common subsequence between the equal start and end. */
+function lineEdits(o, n) {
+  const max = Math.min(o.length, n.length);
+  let head = 0;
+  while (head < max && o[head] === n[head]) head++;
+  let tail = 0;
+  while (tail < max - head && o[o.length - 1 - tail] === n[n.length - 1 - tail]) tail++;
+  const a = o.slice(head, o.length - tail);
+  const b = n.slice(head, n.length - tail);
+  const w = b.length + 1;
+  if ((a.length + 1) * w > MAX_CELLS) return [...o.map((l) => ['-', l]), ...n.map((l) => ['+', l])];
+  const common = new Uint32Array((a.length + 1) * w); // common[i * w + j]: common lines of a from i and b from j
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      common[i * w + j] = a[i] === b[j] ? common[(i + 1) * w + j + 1] + 1 : Math.max(common[(i + 1) * w + j], common[i * w + j + 1]);
+    }
+  }
+  const rows = o.slice(0, head).map((l) => [' ', l]);
+  for (let i = 0, j = 0; i < a.length || j < b.length;) {
+    if (i < a.length && j < b.length && a[i] === b[j]) { rows.push([' ', a[i++]]); j++; }
+    else if (j === b.length || (i < a.length && common[(i + 1) * w + j] >= common[i * w + j + 1])) rows.push(['-', a[i++]]);
+    else rows.push(['+', b[j++]]);
+  }
+  return [...rows, ...o.slice(o.length - tail).map((l) => [' ', l])];
+}
+
+const linesOf = (buf) => (buf === null ? [] : buf.toString('utf8').match(/[^\n]*\n|[^\n]+$/g) ?? []);
+
+/**
+ * A deterministic unified diff of the exact texts, labels JSON-quoted. A line keeps its ending (a CR shows as \r in the
+ * JSON output, a missing last newline by the usual marker), so applying the diff to the old text gives the new one. For a
+ * changed file that is what commit writes, with the line endings of the installed file. `oldName` labels the old text.
+ */
+function textDiff(target, oldBuf, newBuf, oldName = `a/${target}`) {
+  const rows = lineEdits(linesOf(oldBuf), linesOf(newBuf));
+  let out = `${oldBuf === null ? '--- /dev/null' : `--- ${JSON.stringify(oldName)}`}\n+++ ${JSON.stringify(`b/${target}`)}\n`;
+  let oldAt = 0; let newAt = 0; // lines before the current row
+  for (let i = 0; i < rows.length;) {
+    let first = i;
+    while (first < rows.length && rows[first][0] === ' ') first++;
+    if (first === rows.length) break;
+    let last = first;
+    for (let k = first; k < rows.length && k - last <= 2 * CONTEXT + 1; k++) if (rows[k][0] !== ' ') last = k;
+    const from = Math.max(i, first - CONTEXT);
+    const hunk = rows.slice(from, last + 1 + CONTEXT);
+    oldAt += from - i; newAt += from - i;
+    const olds = hunk.filter(([sign]) => sign !== '+').length;
+    const news = hunk.filter(([sign]) => sign !== '-').length;
+    out += `@@ -${oldAt + (olds ? 1 : 0)},${olds} +${newAt + (news ? 1 : 0)},${news} @@\n`;
+    for (const [sign, line] of hunk) out += sign + line + (line.endsWith('\n') ? '' : '\n\\ No newline at end of file\n');
+    oldAt += olds; newAt += news;
+    i = from + hunk.length;
+  }
+  return out;
+}
+
+const shippedPolicy = () => shippedFile(POLICY_REL).src.toString('utf8');
+// Shipped files that setup installs as they are, each for its exact target. The runtime files come from the catalog.
+const SHIPPED = new Map([
+  [POLICY_REL, 'data/secret-paths.json'],
+  ['.ai/agents/reviewer.md', 'assets/agents/reviewer.md'],
+  ['.ai/agents/docs-sync.md', 'assets/agents/docs-sync.md'],
+  ['.claude/agents/reviewer.md', 'assets/wrappers/claude-reviewer.md'],
+  ['.claude/agents/docs-sync.md', 'assets/wrappers/claude-docs-sync.md'],
+  ['.codex/agents/reviewer.toml', 'assets/wrappers/codex-reviewer.toml'],
+  ['.codex/agents/docs_sync.toml', 'assets/wrappers/codex-docs_sync.toml'],
+]);
+/** The trusted { source, src } of a shipped target, or undefined for any other file, which reads nothing. */
+function shippedFile(target) {
+  const source = SHIPPED.get(target);
+  if (!source) return target.startsWith('.ai/tools/') ? loadCatalog().find((u) => u.target === target) : undefined;
+  try { return { source, src: fs.readFileSync(path.join(SKILL_DIR, ...source.split('/'))) }; } catch {
+    return failCode('APPLY_DIFF_IO', `cannot read the shipped file: ${source}`, 2);
+  }
+}
+
+// The canonical agents of 3.2.0, hashed with {{PROJECT_NAME}} in the one line that setup rendered.
+const OLD_AGENTS = {
+  '.ai/agents/reviewer.md': 'a0a82fb1d05829950fd98a4ebcce78f47dc5a8fde7ba2e37d0caeb68ae18cb2f',
+  '.ai/agents/docs-sync.md': '605398911043231f4ec53358986988ccbe8d5648beb0e918ee955d8104fff814',
+};
+const OLD_NAME_LINE = /^(Evidence-based reviewer for |Keeps ).+(: security, correctness, performance, data integrity, architecture\.|'s documentation consistent with code that has already changed\.)$/m;
+/**
+ * Whether a modify replaces text that setup shipped, so that its diff would show no user text: null, or { nameLine } with the
+ * installed 3.2.0 line that holds the project name, because a user can have added text in it. A matching full record proves a
+ * runtime tool, whose bytes are always the shipped ones, but no agent: a merge recorded as full holds the user's lines.
+ */
+function shippedBefore(o, record) {
+  if (record?.ownership !== 'full' || record.sha256 !== normalizedHash(o.cur)) return null;
+  if (o.target.startsWith('.ai/tools/')) return {};
+  if (!hasOwn(OLD_AGENTS, o.target)) return null;
+  if (record.sha256 === normalizedHash(shippedFile(o.target).src)) return {};
+  const text = normalizeText(o.cur);
+  if (normalizedHash(text.replace(OLD_NAME_LINE, '$1{{PROJECT_NAME}}$2')) !== OLD_AGENTS[o.target]) return null;
+  return { nameLine: text.match(OLD_NAME_LINE)[0] };
+}
+
+// The two long managed lists. The review shows one that only grew as its installed length and the appended entries.
+const LONG_LISTS = { [POLICY_REL]: 'patterns', [SETTINGS_REL]: 'permissions.deny' };
+const shortList = (before, after) => ({ count: before.length, appended: after.slice(before.length) });
+const withList = (record, field, value) => ({ ...record, managed: { ...record.managed, [field]: value } });
+/** managed-keys.json for the review: a long list that lost, moved or changed an entry shows both lists completely. */
+function shortRequests(managedKeys, prior) {
+  return managedKeys && Object.fromEntries(Object.entries(managedKeys).map(([t, v]) => {
+    const field = LONG_LISTS[t];
+    if (!field || !hasOwn(v, field)) return [t, v];
+    const before = prior?.files[t]?.managed?.[field] ?? [];
+    return [t, { ...v, [field]: appendOnly(before, v[field]) ? shortList(before, v[field]) : { before, after: v[field] } }];
+  }));
+}
+/** The metadata operations for the review; plan.json keeps them complete. */
+function shortOps(metadataOps) {
+  return metadataOps.map((m) => {
+    const field = LONG_LISTS[m.target];
+    const before = m.before?.managed?.[field];
+    const after = m.after.managed?.[field];
+    if (!after || !appendOnly(before, after)) return m;
+    return { ...m, before: before ? withList(m.before, field, shortList(before, before)) : m.before, after: withList(m.after, field, shortList(before ?? [], after)) };
+  });
+}
+
+// The tokens of valid JSON that maskEnv needs: a string (a colon after it makes it a key), a bracket, another scalar.
+const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"(?=\s*(:)?)|[{}[\]]|[^\s"{}[\],:]+/g;
+/**
+ * A copy of a settings text for the review only, with every value inside a top-level `env` key replaced by
+ * "<masked N>". Equal raw tokens share N through `masks`, so the diff of two masked texts still shows every change.
+ * Every other byte stays. The error never quotes the file.
+ */
+function maskEnv(buf, masks) {
+  if (parseJson(buf) === undefined) failCode('APPLY_DIFF_TEXT', `cannot show ${SETTINGS_REL}: the installed file or the draft is not valid JSON`, 3);
+  let depth = 0;
+  let env = false; // inside the value of a top-level env key
+  return Buffer.from(buf.toString('utf8').replace(JSON_TOKEN, (token, colon) => {
+    if (token === '{' || token === '[') depth++;
+    else if (token === '}' || token === ']') depth--;
+    else if (colon) {
+      if (depth === 1) env = JSON.parse(token) === 'env';
+    } else if (env) {
+      if (!masks.has(token)) masks.set(token, masks.size + 1);
+      return `"<masked ${masks.get(token)}>"`;
+    }
+    return token;
+  }), 'utf8');
+}
+
+/**
+ * File and vault reports. Vault files are shown only as key names and value classifications, never as text. A new shipped
+ * file, and one that replaces proven shipped text, is compared with its source in the skill: the review holds only what
+ * differs from it. `prior` is the validated installed manifest or null.
+ */
+function renderReview(ops, version, prior) {
   const files = [];
   const vault = [];
   for (const o of [...ops].sort(byTarget)) {
+    // The review of a create relies on an absent target; one that appeared since the checks is drift.
+    if (o.preRawSha === null && targetExists(o.target)) failDrift({ target: o.target, what: DRIFT.target });
     if (o.origin === 'vault') {
       vault.push({ target: o.target, action: o.action, classification: 'env-template', before: o.cur === null ? [] : classifyEnvTemplate(o.cur.toString('utf8')), after: classifyEnvTemplate(o.draft.toString('utf8')) });
       continue;
     }
-    if (!isText(o.draft) || (o.cur !== null && !isText(o.cur))) failCode('APPLY_DIFF_TEXT', `cannot render non-text draft: ${o.target}`, 3);
-    files.push({ target: o.target, action: o.action, diff: o.action === 'unchanged' ? null : textDiff(o.target, o.cur, o.draft) });
+    const same = o.cur !== null && o.cur.equals(o.draft);
+    // An unchanged file is not written, so it has no diff; a draft with other bytes is stated instead.
+    const notes = o.action === 'unchanged' && !same ? ['only line endings, a byte order mark or the last newline differ; commit does not write this file']
+      : o.draft.length === 0 ? ['the draft is empty'] : [];
+    const masks = new Map();
+    const shown = (buf) => (o.target === SETTINGS_REL && buf !== null ? maskEnv(buf, masks) : buf);
+    let old = shown(o.cur);
+    const next = withEol(shown(o.draft), o.eol);
+    if (masks.size && o.action !== 'unchanged') notes.push('env values are masked; the same number means the same text');
+    const before = o.action === 'modify' ? shippedBefore(o, prior?.files[o.target]) : null;
+    const shipped = o.action === 'create' || before ? shippedFile(o.target) : undefined;
+    if (shipped) {
+      const edits = before && lineEdits(linesOf(o.cur), linesOf(next));
+      const count = (sign) => edits.filter((r) => r[0] === sign).length;
+      old = withEol(shipped.src, o.eol);
+      notes.push(`${before ? `replaces the unedited file of project-setup ${prior.skillVersion} (lines added: ${count('+')}, removed: ${count('-')})` : 'new file'}, compared with the shipped file ${shipped.source} of project-setup ${version}; commit writes sha256 ${sha256(next)}`);
+      if (before?.nameLine) notes.push(`replaced line with the project name: ${before.nameLine}`);
+    }
+    const diff = o.action === 'unchanged' || (shipped && old.equals(next)) ? null
+      : textDiff(o.target, old, next, shipped && `project-setup/${shipped.source}`);
+    const note = notes.join('; ');
+    files.push({ target: o.target, action: o.action, diff, ...(note ? { note } : {}) });
   }
   return { files, vault };
 }
 
 /**
- * Decisions I2-2 and I2-10: every plan op passes the per-target checks of an unprepared source, in target order, before
- * any target or draft body is read; the first refusal fails (exit 3, an unsafe path exit 2). Shared by diff and commit.
+ * Every plan op passes the per-target checks of an unprepared source, in target order, before
+ * any target or draft body is read; the first refusal fails (exit 3, an unsafe path exit 2). Then a policy that the
+ * manifest records but that is missing. Shared by diff and commit.
  */
-function refusePlanOps(plan, mode) {
-  const { isSecret } = requireRefusalSet();
+function refusePlanOps(plan, mode, prior) {
   const seen = new Set();
   for (const o of [...plan.ops].sort(byTarget)) {
     if (seen.has(o.target)) failCode('APPLY_DUPLICATE_TARGET', 'target appears in both drafts and vault', 3);
     seen.add(o.target);
-    const c = checkSource(o, isSecret, mode);
+    const c = checkSource(o, planRefusal.isSecret, mode);
     if (c.code) failCode(c.code, c.error, 3);
   }
+  if (policyMissing(prior, planRefusal.sha)) failCode('APPLY_POLICY_MISSING', POLICY_MISSING, 3, { target: POLICY_REL });
 }
 
 /**
  * Prepared review: the plan it read, its bindings rechecked, the bytes it binds rendered. The plan is run-local and diff
- * knows no approved hash, so its ops are refused exactly like unprepared sources (decision I2-2) before any target or
+ * knows no approved hash, so its ops are refused exactly like unprepared sources before any target or
  * draft body is read, the binding hashes included: a rewritten plan.json can never turn diff into a reader of `.env`.
  */
 function preparedReview(planBuf) {
+  const version = readableVersion();
   const plan = loadPlan(planBuf);
+  const prior = checkControls(plan);
   inventory(); // run-chain and link safety first (exit 2)
-  refusePlanOps(plan, 'diff');
+  refusePlanOps(plan, 'diff', prior);
   const drift = bindingDrift(plan);
-  if (drift.length) failCode('APPLY_DRIFT', DRIFT_ERROR, 4, { drift });
+  if (drift.length) failDrift(...drift);
   const ops = plan.ops.map((o) => {
-    const { abs } = safeResolve(root, o.target);
-    let cur = null;
-    try { cur = o.preRawSha === null ? null : fs.readFileSync(abs); } catch { failCode('APPLY_DIFF_IO', `cannot read draft review input: ${o.target}`, 2); }
-    const r = readRunFile(o.source);
-    if (r.io || r.buf === null) failCode('APPLY_DIFF_IO', `cannot read draft review input: ${RUN_REL}/${o.source}`, 2);
-    return { ...o, cur, draft: r.buf };
+    const cur = o.preRawSha === null ? null : boundCur(o);
+    const draft = boundDraft(o);
+    if (!readable(cur, draft)) failCode('APPLY_DIFF_TEXT', notText(o.target), 3);
+    return { ...o, cur, draft };
   });
-  // C4 plan 3.10: the C3 evidence, then the complete-unit check, both before any printable review text is built.
-  const inputs = new Set(plan.inputs.map((i) => i.target));
-  let security = null;
-  if (plan.security) {
-    // C3 plan 3.8: the evidence is rebuilt from the bound run and project inputs and the CURRENT trusted skill files,
-    // never copied from plan.json; a target without a bound role is never read. Prepared review writes nothing.
-    const diffIo = (rel) => failCode('APPLY_DIFF_IO', `cannot read draft review input: ${rel}`, 2);
-    const dec = readRunFile(DECISIONS);
-    if (dec.io || dec.buf === null) diffIo(dec.io || `${RUN_REL}/${DECISIONS}`);
-    const data = {};
-    for (const [name] of REQUESTS) {
-      const r = readRunFile(name);
-      if (r.io) diffIo(r.io);
-      data[name] = r.buf === null ? null : (parseJson(r.buf) ?? null);
-    }
-    const prior = loadPriorManifest();
-    if (prior.io) diffIo(prior.io);
-    try {
-      security = securityEvidence({ decisionsBuf: dec.buf, ops, data, prior: prior.manifest || null, hasInput: (t) => inputs.has(t), isSecret: requireRefusalSet().isSecret, prepared: true });
-    } catch (e) {
-      if (!e || !e.c3) throw e;
-      failCode(e.c3.code, e.c3.error, 3, { target: e.c3.target });
-    }
+  const data = {};
+  for (const [name, k] of REQUESTS) {
+    const buf = boundRunFile(name, plan.metadata[`${k}Sha256`], { target: name, what: DRIFT.request });
+    data[name] = buf === null ? null : parseJson(buf);
   }
+  let security;
   try {
-    // C12 plan C12-4: the policy regression gate after the evidence block, before the complete-unit check. Only the
-    // evidence rebuilt above counts as a reviewed migration; no new workflow check is added here.
-    // Decision I12-3: the installed policy is re-read and checked against its bound precondition first.
-    checkPolicyRegression(ops, { draftOf: (o) => o.draft, curOf: boundCur, reviewedMigration: security !== null });
-    checkCompleteUnit(ops, { draftOf: (o) => o.draft, curOf: (o) => o.cur, hasInput: (t) => inputs.has(t), isSecret: requireRefusalSet().isSecret });
+    security = checkSecurityUpdate({ ops, read: boundInput(plan), after: recordsAfter(plan, prior), prior, requested: data['manifest-metadata.json']?.codexSnippetSha256 });
+    checkCompleteUnit(ops, { draftOf: (o) => o.draft, curOf: (o) => o.cur, read: boundInput(plan), isSecret: planRefusal.isSecret });
   } catch (e) {
     if (!e || !e.c3) throw e;
     failCode(e.c3.code, e.c3.error, 3, { target: e.c3.target });
   }
-  return { prepared: true, planSha256: sha256(planBuf), ...renderReview(ops), metadataOps: plan.metadataOps, metadataRequests: null, ...(security ? { security } : {}) };
+  return { prepared: true, planSha256: sha256(planBuf), ...renderReview(ops, version, prior), metadataOps: shortOps(plan.metadataOps), metadataRequests: null, ...(security ? { security } : {}) };
 }
 
 /** Unprepared review: the same checks as prepare, without approvals; the first refusal, in target order, is reported. */
@@ -1404,35 +1487,15 @@ function unpreparedReview() {
   }
   const data = (name) => a.requests[name].data;
   return {
-    prepared: false, planSha256: null, ...renderReview(a.ops), metadataOps: null,
-    metadataRequests: { ownership: data('ownership.json'), managedKeys: data('managed-keys.json'), omissions: data('omissions.json'), manifestMetadata: data('manifest-metadata.json'), transactionInputs: data('transaction-inputs.json') },
-    ...(a.security ? { security: a.security.evidence } : {}),
+    prepared: false, planSha256: null, ...renderReview(a.ops, a.version, a.prior), metadataOps: null,
+    metadataRequests: { ownership: data('ownership.json'), managedKeys: shortRequests(data('managed-keys.json'), a.prior), omissions: data('omissions.json'), manifestMetadata: data('manifest-metadata.json'), transactionInputs: data('transaction-inputs.json') },
+    ...(a.security ? { security: a.security } : {}),
   };
 }
 
 // ---------------------------------------------------------- commit checks ----
 /**
- * C3 plan 3.9 step 5: capabilities and reviewed hashes come from the current trusted catalog and assets, candidate
- * hashes from the bound installed and draft files. A target with no bound role is never read (its row has no candidate,
- * so a capability failure still wins over the missing candidate). Filesystem failures are APPLY_INPUT_IO (C3-P3-1).
- */
-function commitToolUnit(plan, draftOf) {
-  const opOf = new Map(plan.ops.map((o) => [o.target, o]));
-  const inputs = new Set(plan.inputs.map((i) => i.target));
-  const nh = (buf) => (buf === null ? null : normalizedHash(buf));
-  const rows = loadCatalog().map((u) => {
-    const op = opOf.get(u.target);
-    // Decision I3-2: commit writes only create and modify ops, so only those are planned candidates; an unchanged op
-    // (or a bound input) is judged by its installed bytes.
-    const planned = op && op.action !== 'unchanged' ? normalizedHash(draftOf(op)) : null;
-    const installed = (op && op.preRawSha !== null) || (!op && inputs.has(u.target)) ? nh(projectBytes(u.target)) : null;
-    return { source: u.source, target: u.target, role: u.role, policySchemas: [...u.policySchemas], reviewedSha256: normalizedHash(u.src), installedSha256: installed, plannedSha256: planned };
-  });
-  try { checkSecurityToolUnit(rows, 2); } catch (e) { throw c3FromError(e); }
-}
-
-/**
- * C3 plan 3.10 (the C2 follow-up decision, option a): commit derives the manifest from the bound inputs and refuses a
+ * Commit derives the manifest from the bound inputs and refuses a
  * plan whose metadata operations or manifestAfter disagree. The five request files are re-read and must match both their
  * bound hash and the embedded plan.metadata value, so embedded values can never stand in for the bound bytes. Headers
  * come from the plan (skillVersion, head, mode, agents), never from the running skill or Git. A mismatch or a semantic
@@ -1441,7 +1504,6 @@ function commitToolUnit(plan, draftOf) {
 function verifyManifest(plan, draftOf) {
   const refuse = () => failCode('APPLY_MANIFEST_MISMATCH', MANIFEST_MISMATCH, 4);
   const prior = loadPriorManifest();
-  if (prior.io) failIo(prior.io);
   if (prior.error) refuse();
   const data = {};
   for (const [name, k] of REQUESTS) {
@@ -1456,9 +1518,8 @@ function verifyManifest(plan, draftOf) {
   const known = new Set([...plan.sourceInventory.map((s) => s.target), ...Object.keys(priorFiles)]);
   const { req, rejects } = buildReq(data, known);
   if (rejects.length) refuse();
-  const { isSecret } = requireRefusalSet();
   const ops = plan.ops.map((o) => {
-    const secret = isSecret(o.target);
+    const secret = planRefusal.isSecret(o.target);
     return { target: o.target, action: o.action, eol: o.eol, secret, draft: o.action !== 'unchanged' && !secret ? draftOf(o) : null };
   });
   const d = deriveRecords(priorFiles, ops, req);
@@ -1470,6 +1531,19 @@ function verifyManifest(plan, draftOf) {
   });
   if (!canonEq(metadataOps, plan.metadataOps) || !canonEq(manifestAfter, plan.manifestAfter)) refuse();
 }
+
+/** A run of an older version decided per entry. Only the presence of its decisions file or its plan field is checked. */
+function refuseOlderRun() {
+  let older = true;
+  try { fs.lstatSync(path.join(runDir, 'security-decisions.json')); } catch (e) { older = e.code !== 'ENOENT'; }
+  const { buf, io } = readRunFile('plan.json');
+  // Exit 2 for all three: with an ioPath, prepare would report a rejected plan (exit 3).
+  if (io) throw Object.assign(new Error(`cannot read ${io}`), cmd === 'prepare' ? {} : { ioPath: io });
+  if (older || (buf && at(parseJson(buf), 'security') !== undefined)) {
+    failCode('APPLY_RUN_OLDER', 'this run was made by an older project-setup; finish it or clean it up with that version, then start a new run', 3);
+  }
+}
+if (['diff', 'prepare', 'commit'].includes(cmd)) { try { refuseOlderRun(); } catch (e) { failFs(e); } }
 
 // ------------------------------------------------------------------ init ----
 if (cmd === 'init') {
@@ -1503,18 +1577,18 @@ else if (cmd === 'prepare') {
     failCode('APPLY_PLAN_REJECTED', 'plan rejected', 3, { errors: a.entries.map(({ target, code, error }) => ({ target, code, error })) });
   }
 
-  // The manifest to write (plan 3.5, 4.4), by the derivation commit repeats (C3 3.10). Written only when there is real
+  // The manifest to write, by the derivation commit repeats. Written only when there is real
   // work; a genuine no-op leaves every manifest byte (mode, sourceCommit) alone.
   const head = git(['rev-parse', '--short', 'HEAD'], root).stdout || null;
   const writes = a.ops.filter((o) => o.action !== 'unchanged');
   const { manifestAfter, metadataOps } = buildManifest({
     prior: a.prior, files: a.files, fileOps: a.fileOps, writes: writes.length > 0, snippet: a.requests['manifest-metadata.json'].data?.codexSnippetSha256,
-    mode, agents, head, version: skillVersion(),
+    mode, agents, head, version: a.version,
   });
   const metadata = {};
   for (const [name, k] of REQUESTS) { metadata[`${k}Sha256`] = a.requests[name].sha; metadata[k] = a.requests[name].data; }
   const plan = {
-    planSchema: 2, runId, mode, agents, skillVersion: skillVersion(), host: hostId(),
+    planSchema: 2, runId, mode, agents, skillVersion: a.version, host: hostId(),
     preparedAt: new Date().toISOString(),
     head,
     manifestPreRawSha: a.priorSha,
@@ -1524,8 +1598,7 @@ else if (cmd === 'prepare') {
     inputs: [...a.bound].filter(([t]) => t !== MANIFEST_REL).map(([target, preRawSha]) => ({ target, preRawSha })).sort(byTarget),
     sourceInventory: a.sources.map(({ target, origin }) => ({ target, origin })),
     manifestAfter,
-    // C3 plan 3.8: the one optional field, only when the run holds security-decisions.json.
-    ...(a.security ? { security: { decisionsSha256: a.security.decisionsSha256 } } : {}),
+    ...(a.templateRecordSha ? { templateRecordSha256: a.templateRecordSha } : {}), // only when a template is staged
   };
   try { saveRunJson(PLAN_REL, plan); } catch (e) { failUnsafe(e); }
   ok({
@@ -1542,9 +1615,9 @@ else if (cmd === 'prepare') {
 }
 
 // ---------------------------------------------------------------- commit ----
-// Plan 4.6 order: lock check (read-only), lifecycle, approved plan hash, plan format, path safety, the per-target
-// refusals (I2-10), bindings, genuine no-op, heartbeat, then one journal for content (in plan order) and the manifest
-// (last).
+// The order: lock check (read-only), lifecycle, approved plan hash, plan format, the bound policy and manifest, path
+// safety, the per-target refusals, all bindings, genuine no-op, heartbeat, then one journal for content (in plan
+// order) and the manifest (last).
 else if (cmd === 'commit') {
   const owner = checkLock();
   assertWritableLifecycle('commit'); // before any other check: a used run never commits again
@@ -1553,44 +1626,33 @@ else if (cmd === 'commit') {
   let planBuf;
   try { planBuf = readInRepo(root, PLAN_REL); } catch (e) { failFs(e); }
   if (sha256(planBuf) !== approvedSha) fail('plan.json differs from the approved plan; re-run prepare and get approval again', 4);
-  let plan;
-  try { plan = loadPlan(planBuf); } catch (e) { if (!isFsFailure(e)) throw e; failFs(e); }
+  const plan = loadPlan(planBuf);
 
   // Every run directory must still be a real directory inside the repo, and every target path safe, before anything
   // is compared or written. (Each individual read/write re-validates again at the moment it happens.) An approved hash
-  // does not make a forged op safe (decision I2-10): every op is refused like prepare would, before any body is read.
+  // does not make a forged op safe: every op is refused like prepare would, before any body is read.
   let drift;
+  let prior;
   try {
+    prior = checkControls(plan);
     for (const sub of [['drafts'], ['vault'], ['vault', 'backup']]) {
       if (!runSub(...sub)) throw Object.assign(new Error('run directory missing'), { unsafePath: [...RUN, ...sub].join('/') });
     }
     for (const op of plan.ops) ioTagged(op.target, () => safeResolve(root, op.target));
-    refusePlanOps(plan, 'prepare');
+    refusePlanOps(plan, 'prepare', prior);
     drift = bindingDrift(plan);
   } catch (e) { if (!isFsFailure(e)) throw e; failFs(e); }
-  if (drift.length) failCode('APPLY_DRIFT', DRIFT_ERROR, 4, { drift });
+  if (drift.length) failDrift(...drift);
 
-  // C3 plan 3.9 steps 4-6, still before heartbeat, journal or any write: the schema-2 workflow trigger (a forged plan
-  // cannot drop the decisions), the runtime unit rebuilt from the TRUSTED catalog and assets (never from plan.json),
-  // then the manifest derived from the bound inputs. Commit never resolves decisions, merges denies or renders again.
+  // Still before heartbeat, journal or any write: the bound bytes against the computed update and the TRUSTED catalog and
+  // assets (never plan.json), then the manifest derived from the bound inputs.
   try {
-    const draftOf = (o) => {
-      const r = readRunFile(o.source);
-      if (r.io || r.buf === null) throw Object.assign(new Error('unreadable draft'), { ioPath: `${RUN_REL}/${o.source}` });
-      if (sha256(r.buf) !== o.sourceSha256) failCode('APPLY_DRIFT', DRIFT_ERROR, 4, { drift: [{ target: o.target, what: DRIFT.source }] });
-      return r.buf;
-    };
-    if (!plan.security && needsMigrationWorkflow(plan.ops, draftOf)) failCode('MIGRATION_REQUIRED', MIGRATION_REQUIRED, 3, { target: POLICY_REL });
-    // C12 plan C12-4: the bound installed and draft bytes only; decisions are not resolved again. plan.security keeps its
-    // meaning (managed-pattern loss is C3's reviewed migration); an invalid draft, a lower schema and a lost project
-    // identity are refused with or without it.
-    // Decision I12-3: the installed bytes are compared with the bound precondition before the gate reads them.
-    checkPolicyRegression(plan.ops, { draftOf, curOf: boundCur, reviewedMigration: Boolean(plan.security) });
-    if (plan.security) commitToolUnit(plan, draftOf);
-    // C4 plan 3.10: current trusted sources against the bound candidates, every plan, never cached from prepare.
-    const inputs = new Set(plan.inputs.map((i) => i.target));
-    checkCompleteUnit(plan.ops, { draftOf, curOf: (o) => projectBytes(o.target), hasInput: (t) => inputs.has(t), isSecret: requireRefusalSet().isSecret });
-    verifyManifest(plan, draftOf);
+    checkSecurityUpdate({
+      ops: plan.ops.filter((o) => CONTROL_FILES.has(o.target)).map((o) => ({ ...o, cur: boundCur(o), draft: boundDraft(o) })),
+      read: boundInput(plan), after: recordsAfter(plan, prior), prior, requested: plan.metadata.manifestMetadata?.codexSnippetSha256,
+    });
+    checkCompleteUnit(plan.ops, { draftOf: boundDraft, curOf: boundCur, read: boundInput(plan), isSecret: planRefusal.isSecret });
+    verifyManifest(plan, boundDraft);
   } catch (e) {
     if (e && e.c3) failCode(e.c3.code, e.c3.error, 3, { target: e.c3.target });
     if (!isFsFailure(e)) throw e;
@@ -1599,53 +1661,61 @@ else if (cmd === 'commit') {
 
   const ops = plan.ops.filter((o) => o.action !== 'unchanged');
   if (!ops.length && !plan.metadataOps.length) { ok({ committed: false, reason: 'nothing to change (zero diff)' }); process.exit(0); }
-  heartbeat(owner);
+  heartbeat(owner, 2);
 
   const journal = { runId, planSha256: approvedSha, startedAt: new Date().toISOString(), committed: false, entries: [], metadataOps: plan.metadataOps };
   if (loadJournalOf(runId)) fail('journal appeared during commit; refusing to reset it', 7);
   // Nothing has been written to the project yet: a journal that cannot be created leaves the run fresh.
   try { saveRunJson(JOURNAL_REL, journal); } catch (e) { fail(`cannot create the journal; nothing was written: ${e.message}`, 2); }
-  const apply = (target, outBuf) => {
+  const apply = (target, outBuf, approvedPre) => {
     const { abs } = safeResolve(root, target);
-    ensureParent(target);
+    // One read decides and is the backup: the bytes that are replaced are the ones the plan approved.
+    let before = null;
+    try { before = readInRepo(root, target); } catch (e) { if (!isEnoent(e)) throw e; }
+    if ((before === null ? null : sha256(before)) !== approvedPre) throw new Error(`${target} changed during commit; it was not written`);
     assertNotLink(abs);
-    const existed = fs.existsSync(abs);
-    const entry = { target, existed, preRawSha: rawFileHash(abs), expectedWriteSha: sha256(outBuf), state: 'planned' };
+    const existed = before !== null;
+    const entry = { target, existed, preRawSha: approvedPre, expectedWriteSha: sha256(outBuf), state: 'planned' };
     if (existed) {
-      // Backup path validated from the repo root at the moment of writing (vault/backup may be a junction).
-      writeInRepo(root, backupRel(target), readInRepo(root, target));
+      // Backup path validated from the repo root at the moment of writing (vault/backup may be a junction). The backup is
+      // the only way back, so it is read again and must hold the original bytes before the target is replaced.
+      writeInRepo(root, backupRel(target), before);
+      if (sha256(readInRepo(root, backupRel(target))) !== entry.preRawSha) throw new Error(`the backup of ${target} does not match the original; the file was not replaced`);
     }
     entry.state = 'backed-up';
     journal.entries.push(entry);
     saveRunJson(JOURNAL_REL, journal);
     writeInRepo(root, target, outBuf);
-    entry.writtenRawSha = rawFileHash(abs);
+    // Recorded as applied only when the bytes on disk are ours: rollback undoes nothing else.
+    const written = rawFileHash(abs);
+    if (written !== entry.expectedWriteSha) throw new Error(`${target} does not hold the bytes that were written`);
+    entry.writtenRawSha = written;
     entry.state = 'applied';
     saveRunJson(JOURNAL_REL, journal);
   };
   try {
-    // Content in the order stored in the approved plan (C3 owns reader-first ordering), never sorted again here.
+    // Content in the order stored in the approved plan (prepare already put the runtime units first), never sorted again here.
     for (const op of ops) {
       const src = readInRepo(root, `${RUN_REL}/${op.source}`);
       if (sha256(src) !== op.sourceSha256) throw new Error(`draft for ${op.target} changed during commit`);
-      apply(op.target, withEol(src, op.eol));
+      apply(op.target, withEol(src, op.eol), op.preRawSha);
     }
     // The manifest last, exactly as approved: commit never reconstructs records from current target bytes. A
     // metadata-only run writes (and backs up) only this file.
-    apply(MANIFEST_REL, Buffer.from(JSON.stringify(plan.manifestAfter, null, 2) + '\n'));
+    apply(MANIFEST_REL, Buffer.from(JSON.stringify(plan.manifestAfter, null, 2) + '\n'), plan.manifestPreRawSha);
     journal.committed = true;
     journal.committedAt = new Date().toISOString();
     saveRunJson(JOURNAL_REL, journal);
     ok({ committed: true, written: journal.entries.map((e) => ({ target: e.target, created: !e.existed })), next: 'run validate.mjs, then report; keep the run dir until the user confirms (rollback needs it)' });
   } catch (e) {
-    try { saveRunJson(JOURNAL_REL, journal); } catch { /* journal dir itself unsafe; report below */ }
+    // Every step saved its own entry. Saving again here could record a commit whose own save just failed.
     fail(`apply failed mid-way: ${e.message}`, 5, { appliedSoFar: journal.entries.filter((x) => x.state === 'applied').map((x) => x.target), recovery: `node apply.mjs rollback --run-id ${runId}` });
   }
 }
 
 // -------------------------------------------------------------- rollback ----
 else if (cmd === 'rollback') {
-  heartbeat(checkLock());
+  heartbeat(checkLock(), 6);
   if (!fs.existsSync(journalPath)) fail('no journal; nothing was applied by this run');
   const journal = JSON.parse(readInRepo(root, JOURNAL_REL).toString('utf8'));
   const prior = journal.rollback;
@@ -1656,6 +1726,12 @@ else if (cmd === 'rollback') {
   try { saveRunJson(JOURNAL_REL, journal); } catch (e) { fail(`cannot record rollback start; nothing was changed: ${e.message}`, 6); }
   const rb = journal.rollback;
   const checkpoint = () => saveRunJson(JOURNAL_REL, journal);
+  // Commit makes the parents of a new file before it writes the file, so they can be there without it.
+  const removeEmptyParents = (abs) => {
+    for (let d = path.dirname(abs); d.startsWith(root) && d !== root; d = path.dirname(d)) {
+      try { fs.rmdirSync(d); } catch { break; }
+    }
+  };
   for (const e of [...journal.entries].reverse()) {
     if (e.state === 'rolled-back' || e.state === 'planned') continue;
     try {
@@ -1664,7 +1740,10 @@ else if (cmd === 'rollback') {
       // Which version is on disk decides what to do. Only our own write is ever undone.
       const ours = e.state === 'applied' ? cur === e.writtenRawSha : cur === e.expectedWriteSha;
       if (!ours) {
-        if (cur === e.preRawSha) { e.state = 'rolled-back'; rb.untouched.push(e.target); checkpoint(); continue; }
+        if (cur === e.preRawSha) {
+          if (!e.existed) removeEmptyParents(abs);
+          e.state = 'rolled-back'; rb.untouched.push(e.target); checkpoint(); continue;
+        }
         rb.skipped.push({ target: e.target, reason: 'file changed after this run wrote it (or before the write landed); left untouched, backup kept' });
         continue;
       }
@@ -1679,9 +1758,7 @@ else if (cmd === 'rollback') {
         writeInRepo(root, e.target, buf);
       } else {
         fs.rmSync(abs);
-        for (let d = path.dirname(abs); d.startsWith(root) && d !== root; d = path.dirname(d)) {
-          try { fs.rmdirSync(d); } catch { break; }
-        }
+        removeEmptyParents(abs);
       }
       e.state = 'rolled-back';
       rb.restored.push(e.target);

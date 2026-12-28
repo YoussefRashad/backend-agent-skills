@@ -22,7 +22,7 @@ config is how the two copies drift apart. Install both (see `ADR-001`).
 
 | Skill                             | What it does                                                                                                |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| [`project-setup`](project-setup/) | Sets up or migrates shared Claude Code + Codex agents, AGENTS.md, project docs and secret-path controls.    |
+| [`project-setup`](project-setup/) | Sets up or updates shared Claude Code + Codex agents, AGENTS.md, project docs and secret-path controls.     |
 | [`pr-review`](pr-review/)         | Multi-lane review of one PR/diff — automated security/dependency/secret scans plus a quality pass.          |
 | [`audit`](audit/)                 | Full-codebase security safety-net; persists a trackable report. The backstop when a PR skipped `pr-review`. |
 
@@ -45,27 +45,21 @@ cp -r ~/backend-agent-skills/audit             ~/.claude/skills/
 
 On Windows, `~/.claude/skills` is `C:\Users\<you>\.claude\skills\`.
 
-`project-setup` (3.2.0, shared by Claude Code and Codex) is **not**
+`project-setup` (4.0.0, shared by Claude Code and Codex) is **not**
 copied with `cp`: it has its own installer, which verifies the copy, keeps backups and refuses
-to overwrite an older unversioned copy without consent. Retire v1 first (see
-`project-setup/references/claude.md` "Retiring v1"), then:
+to overwrite an edited copy, or one without install metadata, without consent.
 
 ```bash
 node ~/backend-agent-skills/project-setup/install/install.mjs --dry-run
-node ~/backend-agent-skills/project-setup/install/install.mjs            # add --replace-unversioned to replace a v1 copy (backed up)
+node ~/backend-agent-skills/project-setup/install/install.mjs            # add --replace-unversioned to replace a copy without metadata (backed up)
 node ~/backend-agent-skills/project-setup/install/install.mjs verify
 ```
 
-See `project-setup/README.md` and `project-setup/RELEASE-NOTES-3.2.0.md` (compatibility,
-the fixes to the 3.1.0 live acceptance findings, upgrade steps and limitations).
-`project-setup/RELEASE-NOTES-3.1.0.md` is the 3.1.0 history (the backend-standards
-documentation mapping and its live acceptance). A project installed
-by project-setup v2 is updated with `project-setup/references/migration-v2.md`;
-`project-setup/RELEASE-NOTES-2.0.0.md` is the 2.0.0 history.
-`project-setup/RELEASE-NOTES-3.0.0.md` is the 3.0.0 history, with the rc.4 host measurement results.
+See `project-setup/README.md`, and `project-setup/RELEASE-NOTES-4.0.0.md` for what breaks, the
+upgrade steps, what is measured and rollback.
 
 When using project-setup on a target repository, start Claude Code at that repository's root.
-Starting below the root can omit its hook, deny rules and shared critical instructions.
+Starting below the root can omit its deny rules and shared critical instructions.
 
 Start a new Claude Code session and check they appear:
 
@@ -88,15 +82,9 @@ cp -r backend-standards toolchain-config pr-review audit ~/.claude/skills/
 node project-setup/install/install.mjs && node project-setup/install/install.mjs verify
 ```
 
-This installs `project-setup` 3.2.0 for both tools; update each project installed
-by v2 with `project-setup/references/migration-v2.md`.
-The 3.1.0 live acceptance was measured on both hosts and supports a narrower claim than full cross-host compatibility; its scope, results and limitations are in the 3.1.0 release notes.
-The 3.2.0 live measurements (one Windows host, headless) and what stays unmeasured are in
-`project-setup/RELEASE-NOTES-3.2.0.md`; before installing, read its "Upgrading" steps
-(installer backups, tracked root `env/` or `cert/` files).
-V2 validation rejects the schema-3 manifest of a migrated project, so roll the
-project back with the tooling used for the update before reverting the installed skill (see
-`project-setup/RELEASE-NOTES-3.1.0.md` § "Rollback").
+This installs `project-setup` 4.0.0 for both tools. Then run `/project-setup` in each project to
+update it. If a project's `.ai/manifest.json` has schema 2, upgrade that project with 3.2.0 **before**
+you install 4.0.0: see `project-setup/RELEASE-NOTES-4.0.0.md` § "From schema 2".
 
 ---
 
@@ -171,6 +159,10 @@ Compare those against the `templates/version.json` in each skill here to find wh
 
 ## Versioning these skills
 
+This applies to `backend-standards` and `toolchain-config`, the two skills with a
+`templates/version.json`. `project-setup` has its own `VERSION` and changelog; `pr-review` and
+`audit` carry no version.
+
 Bump `templates/version.json` in a skill whenever you change anything a project would
 receive — a rule, a template, a dependency default. The stamp is the only way anyone can
 tell a stale project from a current one, and a stamp that does not move is worse than none.
@@ -195,8 +187,9 @@ with a failing `format:check`. This is now checked mechanically rather than reme
 npm ci && npm run check
 ```
 
-CI runs the same thing, plus a guard that fails a pull request touching `*/templates/**`
-or `*/references/**` without bumping that skill's `version.json`.
+CI runs the same thing, the `project-setup` suite (`npm run test:ps`), plus a guard that fails a pull request touching `templates/**`
+or `references/**` of `backend-standards` or `toolchain-config` without bumping that skill's
+`version.json`.
 
 ---
 
@@ -221,7 +214,7 @@ backend-agent-skills/
 ├── toolchain-config/
 │   ├── SKILL.md
 │   └── templates/               eslint · prettier · tsconfig · husky · security-scan
-├── project-setup/               general-purpose — shared Claude Code + Codex setup (3.2.0, own installer and tests)
+├── project-setup/               general-purpose — shared Claude Code + Codex setup (4.0.0, own installer and tests)
 ├── pr-review/SKILL.md           general-purpose — per-PR multi-lane review
 ├── audit/SKILL.md               general-purpose — full-codebase safety net
 └── LICENSE                      MIT
