@@ -148,5 +148,6 @@ export function inspectAllows(input) {
     .filter((r) => r.level !== 'none')
     .map((r) => ({ level: r.level, check: r.classification === 'broad' ? 'allow-broad' : 'allow-repo-code', detail: r.detail }));
   results.push({ level: 'info', check: 'allow-local', detail: LOCAL });
-  return { rules, managed: inventory, omitted: own(omit, 'permissions.allow') ? [...omit['permissions.allow']] : [], results };
+  // The detail is in results only: a second copy of each sentence made the reports hard to read.
+  return { rules: rules.map(({ detail, ...rule }) => rule), managed: inventory, omitted: own(omit, 'permissions.allow') ? [...omit['permissions.allow']] : [], results };
 }

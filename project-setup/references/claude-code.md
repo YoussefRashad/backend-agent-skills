@@ -4,8 +4,7 @@ Behaviour depends on the version. Record the version from `detect.mjs` in the re
 runtime rather than trusting this file.
 
 You MUST commit the installed setup before starting worktree sessions, so each new worktree contains
-its own root instructions and settings. A worktree created before that commit may lack its own
-`CLAUDE.md` and be refused under the outer checkout's rule.
+its own root instructions and settings.
 
 ## Instruction loading
 
@@ -13,16 +12,12 @@ its own root instructions and settings. A worktree created before that commit ma
   `.claude/CLAUDE.md` or `CLAUDE.local.md` exists in the working directory or above. Keep the
   `@AGENTS.md` import: it never causes a double load, and it covers sessions that cannot read
   `AGENTS.md` directly.
-- Setup keeps an existing `CLAUDE.md` symlink to `AGENTS.md` but creates none: Windows needs
-  admin rights or Developer Mode, and Git can check it out as text.
+- Setup keeps an existing `CLAUDE.md` symlink to `AGENTS.md` but creates none.
 - `@path` imports expand at launch, relative to the importing file, up to four hops. They do not
   reduce context cost. An import that resolves outside the start directory may not expand (observed
   headless), so a parent import such as `@../AGENTS.md` does not restore the root rules.
-- Block-level HTML comments are stripped from context, so managed-block markers cost nothing there.
 - A nested `CLAUDE.md` loads when Claude works with a file in its directory. A nested `AGENTS.md` is
   ignored while a root `CLAUDE.md` exists, hence the pair rule.
-- The "Project instructions" mode (`instructionFiles`) works only in user or managed settings.
-  Detect reports it; the skill never sets it.
 
 ## Permission semantics that shape the merge
 
@@ -49,8 +44,6 @@ its own root instructions and settings. A worktree created before that commit ma
   the merge reports as ineffective stay unless the user removes them.
 - Project `permissions.allow` and `additionalDirectories` apply only after the user accepts
   workspace trust; `deny` and `ask` apply immediately.
-- On Windows, `.claude/settings.local.json` may live in the starting directory, not the repository
-  root.
 
 ### Shared allows
 
@@ -99,10 +92,8 @@ in the brief. You MUST NOT invent missing launch context: say that it is unknown
   skills. Do not use a `Skill(...)` deny rule: it can match this version too.
 - A plain copy without install metadata is replaced only with `install.mjs --replace-unversioned`
   (backed up).
-- An old installer backup (`.project-setup.bak-*`) inside a skills directory can be listed as a
-  second copy. Move it, unmodified and with its `.meta.json`, to the directory detect names;
-  rollback reads it there. A `.project-setup.rolledback-*` copy is for manual recovery only: rollback
-  never selects it. Move it there too, or delete it.
+- An installer backup or `.project-setup.rolledback-*` copy inside a skills directory can be listed as a
+  second copy: follow detect's warning.
 
 ## Load verification (Claude session)
 

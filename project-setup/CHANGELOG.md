@@ -1,5 +1,27 @@
 # Changelog
 
+## 4.2.0
+
+Improvements from the first real update to 4.1.0. An update from 4.1.0 needs no manual step.
+
+- `env-keys.mjs merge` accepts `commentedOut: true` for a name whose empty value breaks the application and writes
+  `# NAME=`. A name that the template holds only commented out stays so; the output lists it. Earlier versions added an
+  empty assignment beside it. `assignedEmpty` lists the names that should be commented out but have an empty assignment. A
+  description that reads like an assignment is refused.
+- The template review shows only what changes: added and removed names, the number of unchanged ones, and the new comment
+  lines and empty assignments. The text of any other new line is not shown. It replaces the full `before` and `after` lists.
+- `prepare` and the bound `diff` say whether commit creates, changes or leaves `.ai/manifest.json`.
+- `blocks.mjs drift` says for each block and full file whether it already holds the text of this version (`shipped`: `same`,
+  `filled`, `differs` or null).
+- Detect and the settings merge no longer repeat each allow warning. Detect leaves untracked names below `node_modules/` out
+  of `secrets.presentSecretPaths`, and no longer prints `needsUpdate`, which was always false.
+- Tracked protected paths are one question in the Phase 0 summary, on every run that writes: a file can have changed since the owner
+  confirmed that it holds no secret. The question names the earlier confirmation. The "Environment names only" run asks it too.
+- A session started in another repository says that the deny rules and shared rules of the target are not loaded, and asks.
+- An update reads `claude-code.md` and `codex.md` only when a file of that tool changes or setup runs in it.
+- Smaller texts: the place of the keys file, line endings of an unchanged wrapper, blank lines around a block body, open
+  `TODO.md` items of earlier runs.
+
 ## 4.1.0
 
 Small fixes after the first update of a real project. An update from 4.0.0 needs no manual step,

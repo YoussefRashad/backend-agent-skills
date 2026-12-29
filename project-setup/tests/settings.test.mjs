@@ -242,7 +242,8 @@ test('should list absent and repeated identities when inspecting installed allow
     .map(([rule, present, classification, level]) => ({ rule, present, classification, level }));
   assert.deepEqual(report.managed, expected);
   assert.deepEqual(report.results.map(r => [r.check, r.level]), [['allow-repo-code', 'warn'], ['allow-broad', 'warn'], ['allow-local', 'info']]);
-  for (const r of report.results.slice(0, 2)) assert.ok(found.warnings.includes(r.detail));
+  assert.deepEqual(found.warnings.filter(w => /allow/.test(w)), ['2 shared allow rule(s) need a look: see claude.allows.results']);
+  assert.ok(report.rules.every(r => !('detail' in r)));
   assert.deepEqual(report.rules.map(r => r.rule), [a, c, '*']);
   fs.unlinkSync(f.at(settings));
   assert.deepEqual(inventory(f).managed, expected.map(r => ({ ...r, present: false })));

@@ -127,7 +127,7 @@ const codex = {
 const ownVersion = readUserFile(path.join(SKILL_DIR, 'VERSION'))?.trim() ?? 'unknown';
 
 // ---- .ai state ---------------------------------------------------------------
-// A present manifest is always summarized with the same six fields, valid or not. Summary values keep
+// A present manifest is always summarized with the same five fields, valid or not. Summary values keep
 // their declared primitive type or become null: no arbitrary manifest value is copied, and a parse error never echoes
 // the native parser message or the source text.
 let manifest = null;
@@ -149,7 +149,7 @@ if (manifestFile !== null || manifestPathError !== null) {
   if (versionIssue !== null) errors = [versionIssue];
   const status = versionIssue !== null || field('schema', 'number') === 2 ? 'unsupported' : errors.length ? 'invalid' : 'current';
   const recorded = field('skillVersion', 'string');
-  manifest = { schema: field('schema', 'number'), skillVersion: compareVersions(recorded, recorded) === null ? null : recorded, mode: field('mode', 'string'), status, needsUpdate: false, errors };
+  manifest = { schema: field('schema', 'number'), skillVersion: compareVersions(recorded, recorded) === null ? null : recorded, mode: field('mode', 'string'), status, errors };
   manifestValue = status === 'current' ? data : undefined;
 }
 
@@ -235,7 +235,8 @@ const envTemplates = visible.filter((p) => p === '.env.example');
 // Without a usable policy nobody knows which names are protected: the lists stay empty and one warning says so.
 const secretNames = (list) => (policyFailure ? [] : [...new Set(list)].filter(isProtected));
 const trackedSecretPaths = secretNames(tracked).filter((p) => p !== '.env.example');
-const presentSecretPaths = secretNames([...untracked, ...ignored]).filter((p) => !p.startsWith('.ai/.run/'));
+// Names in installed dependencies belong to no one here: they are left out, tracked ones never.
+const presentSecretPaths = secretNames([...untracked, ...ignored]).filter((p) => !p.startsWith('.ai/.run/') && !/(?:^|\/)node_modules\//.test(p));
 /** Every protected name that a commit of a local ref added, and why that list may be incomplete. Reads names only. */
 function secretHistory() {
   if (policyFailure) return { names: [], issue: null };
@@ -553,7 +554,7 @@ if (mode === 'unsupported') warnings.push(...manifest.errors);
 if (mode === 'invalid') warnings.push(`invalid .ai/manifest.json; repair or restore it before setup${manifestPathError ? ` (${manifestPathError})` : ''}`);
 if (manifestValue && compareVersions(ownVersion, ownVersion) === null) warnings.push('the VERSION of this skill is unreadable, so it was not compared with the version in .ai/manifest.json');
 if (claude.claudeignore) warnings.push('.claudeignore exists but Claude Code ignores it; its entries must become Read deny rules');
-if (trackedSecretPaths.length) warnings.push('secret-pattern files other than the root .env.example are TRACKED in git; ' + 'stop and ask the user to decide for each path: a secret, or unsure: remove it from git and rotate it first; confirmed to hold no secret: setup may continue, and the path is a reported gap');
+if (trackedSecretPaths.length) warnings.push('secret-pattern files other than the root .env.example are TRACKED in git; ' + 'stop at the Phase 0 summary and ask the user to decide for each path, on every run that writes because its content can have changed: a secret, or unsure: remove it from git and rotate it first; confirmed to hold no secret: setup may continue, and the path is a reported gap');
 if (history.names.length) warnings.push('the Git history holds the protected files listed in secrets.history; record the names in TODO.md and advise the user to rotate any secret in them; setup may continue');
 if (history.issue) warnings.push(`${history.issue}; record it in TODO.md`);
 if (envTemplates.length) warnings.push('root environment template is present; inspect it only via ' + 'node <SKILL_DIR>/scripts/env-keys.mjs keys --template auto; ' + 'agents must not open it directly');
@@ -595,9 +596,11 @@ for (const tool of ['claude', 'codex']) {
   const moves = movesOf(mine, ' with its .meta.json');
   warnings.push(`${tool}: ${mine.length} project-setup installer backup(s) with SKILL.md are inside the skills directory (${mine.join('; ')}); the host can list each as another project-setup skill. ${moves.join('. ')}. install.mjs rollback for that skills directory reads it there. Then confirm one active copy in a new session`);
 }
-// The allow warn and fail details last, in result order; the personal-settings info row is never a warning.
+// A fail row last, in result order, and one line for all warn rows: their text is in claude.allows.results.
 // Discovery stays an inventory: a fail row does not change its exit code.
-for (const r of allows.results) if (r.level === 'warn' || r.level === 'fail') warnings.push(r.detail);
+for (const r of allows.results) if (r.level === 'fail') warnings.push(r.detail);
+const riskyAllows = allows.results.filter((r) => r.level === 'warn').length;
+if (riskyAllows) warnings.push(`${riskyAllows} shared allow rule(s) need a look: see claude.allows.results`);
 
 ok({
   skillVersion: ownVersion,

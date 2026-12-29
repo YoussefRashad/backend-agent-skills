@@ -31,7 +31,7 @@ guess which: show it.
 
 ## Wrappers
 
-- A byte-identical installed wrapper needs no draft.
+- An installed wrapper that differs at most in line endings needs no draft.
 - For every other installed wrapper, show the differences from the shipped wrapper and obtain keep,
   take-new or merge. A matching `full` record does not prove that different description or
   instruction text is disposable: an earlier reviewed run may have added it.

@@ -45,7 +45,7 @@ cp -r ~/backend-agent-skills/audit             ~/.claude/skills/
 
 On Windows, `~/.claude/skills` is `C:\Users\<you>\.claude\skills\`.
 
-`project-setup` (4.1.0, shared by Claude Code and Codex) is **not**
+`project-setup` (4.2.0, shared by Claude Code and Codex) is **not**
 copied with `cp`: it has its own installer, which verifies the copy, keeps backups and refuses
 to overwrite an edited copy, or one without install metadata, without consent.
 
@@ -56,7 +56,7 @@ node ~/backend-agent-skills/project-setup/install/install.mjs verify
 ```
 
 See `project-setup/README.md`, and `project-setup/RELEASE-NOTES-4.0.0.md` for what breaks after 3.x, the
-upgrade steps, what is measured and rollback. `project-setup/CHANGELOG.md` lists what 4.1.0 changed.
+upgrade steps, what is measured and rollback. `project-setup/CHANGELOG.md` lists what 4.2.0 changed.
 
 When using project-setup on a target repository, start Claude Code at that repository's root.
 Starting below the root can omit its deny rules and shared critical instructions.
@@ -82,7 +82,7 @@ cp -r backend-standards toolchain-config pr-review audit ~/.claude/skills/
 node project-setup/install/install.mjs && node project-setup/install/install.mjs verify
 ```
 
-This installs `project-setup` 4.1.0 for both tools. Then run `/project-setup` in each project to
+This installs `project-setup` 4.2.0 for both tools. Then run `/project-setup` in each project to
 update it. If a project's `.ai/manifest.json` has schema 2, upgrade that project with 3.2.0 **before**
 you install 4.x: see `project-setup/RELEASE-NOTES-4.0.0.md` § "From schema 2".
 
@@ -214,7 +214,7 @@ backend-agent-skills/
 ├── toolchain-config/
 │   ├── SKILL.md
 │   └── templates/               eslint · prettier · tsconfig · husky · security-scan
-├── project-setup/               general-purpose — shared Claude Code + Codex setup (4.1.0, own installer and tests)
+├── project-setup/               general-purpose — shared Claude Code + Codex setup (4.2.0, own installer and tests)
 ├── pr-review/SKILL.md           general-purpose — per-PR multi-lane review
 ├── audit/SKILL.md               general-purpose — full-codebase safety net
 └── LICENSE                      MIT

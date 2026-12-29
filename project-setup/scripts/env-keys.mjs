@@ -18,6 +18,7 @@
 //   node env-keys.mjs keys --template auto
 //   node env-keys.mjs merge --template auto --keys <keys.json> --run-id <id>
 //     keys.json: [{ "name": "DB_HOST", "required": true, "secret": false, "description": "...", "group": "Database" }]
+//     "commentedOut": true writes "# NAME=" for a name whose empty value breaks the application.
 //
 // Exports are pure: parseEnvArgs and mergeTemplateText touch no file, process, stream or environment and never
 // mutate their inputs. main(argv, options) returns { exitCode, stdout, stderr } and never writes a process stream or
@@ -26,7 +27,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSecurityPolicy } from '../assets/tools/security-policy.mjs';
 import {
-  assertNotSecretInput, atomicWrite, classifyEnvTemplate, isEntryPoint, loadSecretSpec, recordedPolicyMissing, repoRoot, safeResolve, secureDir, setFilesystemRoot,
+  assertNotSecretInput, atomicWrite, classifyEnvTemplate, commentedEnvNames, emptyEnvNames, isEntryPoint, loadSecretSpec, recordedPolicyMissing, repoRoot, safeResolve, secureDir, setFilesystemRoot,
   sha256, TEMPLATE_RECORD, validateRunId, writeInRepo,
 } from './lib.mjs';
 import { parseBlocks, upsertBlock } from './blocks.mjs';
@@ -54,7 +55,7 @@ const ERRORS = Object.freeze({
   ENV_KEYS_PROTECTED: [3, 'keys input is protected by the security policy'],
   ENV_KEYS_IO: [2, 'cannot read keys input'],
   ENV_KEYS_JSON: [3, 'keys input is not valid JSON; content not shown'],
-  ENV_KEYS_SCHEMA: [3, 'keys input must be an array of valid key descriptions'],
+  ENV_KEYS_SCHEMA: [3, 'keys input must be an array of valid key descriptions; a description must not read like NAME=value'],
   ENV_POLICY: [3, 'security policy is invalid or unsupported'],
   ENV_POLICY_IO: [2, 'cannot safely read security policy'],
   ENV_RUN_MISSING: [2, 'run not initialised; run apply.mjs init first'],
@@ -118,7 +119,7 @@ export function parseEnvArgs(argv) {
 }
 
 // ------------------------------------------------------------ the merge ----
-const KEY_FIELDS = new Set(['name', 'required', 'secret', 'description', 'group']);
+const KEY_FIELDS = new Set(['name', 'required', 'secret', 'commentedOut', 'description', 'group']);
 const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 const BAD_TEXT = /[\r\n\u2028\u2029\u0000]/; // every line end that the classifier knows, and NUL
 
@@ -133,12 +134,15 @@ function readKeyList(value) {
     if (!isPlainObject(row)) throw schema();
     if (Object.keys(row).some((k) => !KEY_FIELDS.has(k))) throw schema();
     if (!hasOwn(row, 'name') || typeof row.name !== 'string' || !KEY_NAME.test(row.name)) throw schema();
-    for (const k of ['required', 'secret']) if (hasOwn(row, k) && typeof row[k] !== 'boolean') throw schema();
+    for (const k of ['required', 'secret', 'commentedOut']) if (hasOwn(row, k) && typeof row[k] !== 'boolean') throw schema();
     for (const k of ['description', 'group']) if (hasOwn(row, k) && (typeof row[k] !== 'string' || BAD_TEXT.test(row[k]))) throw schema();
+    // Written as a comment, such a description would count as a commented-out name in every later run.
+    if (hasOwn(row, 'description') && commentedEnvNames(`# ${row.description}`).size) throw schema();
     rows.push({
       name: row.name,
       required: row.required === true,
       secret: row.secret === true,
+      commentedOut: row.commentedOut === true,
       description: hasOwn(row, 'description') ? row.description : '',
       group: hasOwn(row, 'group') && row.group !== '' ? row.group : 'Other',
     });
@@ -148,7 +152,11 @@ function readKeyList(value) {
 
 /**
  * Adds the requested names that the template lacks, as empty assignments in the managed env-example block. Returns
- * fresh { text, added }. Pure: no filesystem, process or environment access, inputs never mutated.
+ * fresh { text, added, commentedOut, assignedEmpty }. Pure: no filesystem, process or environment access, inputs never mutated.
+ *
+ * A row with commentedOut becomes `# NAME=`: an empty assignment of that name would break the application. A name that
+ * the template holds only commented out stays so, whatever the row says, and is listed in the returned commentedOut. A
+ * commentedOut row whose name has an empty assignment already is listed in assignedEmpty: only the owner changes that line.
  *
  * Validation order: the shared classifier (ENV_TEMPLATE_TEXT, ENV_TEMPLATE_QUOTE), key-list schema
  * (ENV_KEYS_SCHEMA), block markers (ENV_MARKERS, even when nothing would be added), then the missing names. Existing
@@ -162,13 +170,18 @@ export function mergeTemplateText(text, wanted) {
   const parsed = parseBlocks(text);
   if (parsed.errors.length) throw envError('ENV_MARKERS');
   const have = new Set(entries.map((e) => e.name));
+  const off = commentedEnvNames(text);
+  const commentedOut = [...new Set(rows.map((r) => r.name))].filter((name) => off.has(name) && !have.has(name));
+  const empty = emptyEnvNames(text);
+  const assignedEmpty = [...new Set(rows.filter((r) => r.commentedOut && empty.has(r.name)).map((r) => r.name))];
+  for (const name of commentedOut) have.add(name);
   const missing = [];
   for (const row of rows) {
     if (have.has(row.name)) continue; // present in the template, or an earlier request for the same name won
     have.add(row.name);
     missing.push(row);
   }
-  if (missing.length === 0) return { text, added: [] };
+  if (missing.length === 0) return { text, added: [], commentedOut, assignedEmpty };
   const groups = new Map();
   for (const row of missing) {
     if (!groups.has(row.group)) groups.set(row.group, []);
@@ -178,9 +191,9 @@ export function mergeTemplateText(text, wanted) {
   for (const [group, list] of groups) {
     body.push(`# --- ${group} ---`);
     for (const row of list) {
-      const tags = `(${row.required ? 'required' : 'optional'}, ${row.secret ? 'secret' : 'non-secret'})`;
+      const tags = `(${row.required ? 'required' : 'optional'}, ${row.secret ? 'secret' : 'non-secret'}${row.commentedOut ? '; an empty value breaks the application' : ''})`;
       body.push(row.description === '' ? `# ${tags}` : `# ${row.description} ${tags}`);
-      body.push(`${row.name}=`);
+      body.push(`${row.commentedOut ? '# ' : ''}${row.name}=`);
     }
   }
   // Append to an existing managed block instead of replacing it: what earlier runs added, values included, survives.
@@ -190,8 +203,9 @@ export function mergeTemplateText(text, wanted) {
   const merged = upsertBlock(text, BLOCK_ID, inner, 'hash');
   // A quoted value can run across the end marker: then the new lines would be part of that value.
   const after = new Set(classifyEnvTemplate(merged).map((e) => e.name));
-  if (missing.some((row) => !after.has(row.name))) throw envError('ENV_MARKERS');
-  return { text: merged, added: missing.map((row) => row.name) };
+  const offAfter = commentedEnvNames(merged);
+  if (missing.some((row) => !(row.commentedOut ? offAfter : after).has(row.name))) throw envError('ENV_MARKERS');
+  return { text: merged, added: missing.map((row) => row.name), commentedOut, assignedEmpty };
 }
 
 // ------------------------------------------------------------- main() ----
@@ -306,7 +320,7 @@ function run(argv, options) {
   if (st === null) {
     // Success with the manual step. No alternate is read, nothing is created, the key list is not opened.
     if (args.command === 'keys') return result(0, { ok: true, file: TEMPLATE, exists: false, keys: [], possibleRealSecrets: [], containsValues: false, manualSteps: [MISSING_STEP] });
-    return result(0, { ok: true, file: TEMPLATE, exists: false, changed: false, added: [], existingPossibleRealSecrets: [], containsValues: false, manualSteps: [MISSING_STEP] });
+    return result(0, { ok: true, file: TEMPLATE, exists: false, changed: false, added: [], commentedOut: [], assignedEmpty: [], existingPossibleRealSecrets: [], containsValues: false, manualSteps: [MISSING_STEP] });
   }
 
   const policies = loadRefusalSets(root);
@@ -335,7 +349,7 @@ function run(argv, options) {
   let merged;
   try { merged = mergeTemplateText(text, wanted); } catch (e) { return fromError(e); }
   const s = valueSummary(classifyEnvTemplate(text));
-  const report = { ok: true, file: TEMPLATE, exists: true, changed: merged.added.length > 0, added: merged.added, existingPossibleRealSecrets: s.secrets, containsValues: s.containsValues, manualSteps: s.manualSteps };
+  const report = { ok: true, file: TEMPLATE, exists: true, changed: merged.added.length > 0, added: merged.added, commentedOut: merged.commentedOut, assignedEmpty: merged.assignedEmpty, existingPossibleRealSecrets: s.secrets, containsValues: s.containsValues, manualSteps: s.manualSteps };
   // Nothing to add: no run or vault validation, no write; an existing staged copy is neither replaced nor removed.
   if (merged.added.length === 0) return result(0, report);
 

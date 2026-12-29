@@ -17,11 +17,9 @@ names.
 `.env*` file. The one exception is the reviewed env-keys and apply flow (`SKILL.md`, rule
 2); it authorizes no other script and no change to user-level denies.
 
-`env-keys.mjs` classifies each value as `empty`, `placeholder`, `non-placeholder` or
-`possible-real-secret`.
-
 `.gitignore` does not protect files that are already tracked. A tracked protected path, except the
-root `.env.example`, stops setup. The user decides for each path; the agent does not open it:
+root `.env.example`, needs the user's decision before any draft, on every run that writes: the content can have changed since an
+earlier confirmation. The agent does not open it, and names that confirmation (`TODO.md`, the last report) in the question:
 
 - A secret, or unsure: stopped until it is removed from Git and rotated.
 - The user confirms that it holds no secret (source code, a public certificate, an example without
@@ -87,8 +85,6 @@ node .ai/tools/git-safe.mjs review-diff --base <ref> [--head <ref>] [--out <file
 
 Use "Load verification" in `references/claude-code.md` or `references/codex.md`, for the tool you
 run in. Static validation does not prove connector absence or sandbox enforcement.
-
-Setup does not verify the isolation of secret reads at run time: say so in the report.
 
 ## 4. Capability report
 

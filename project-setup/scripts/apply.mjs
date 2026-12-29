@@ -44,7 +44,7 @@ import path from 'node:path';
 import {
   parseArgs, repoRoot, setFilesystemRoot, git, safeResolve, loadSecretSpec, isSecretPath, matchesAny,
   WRITE_ALLOWLIST, WRITE_DENYLIST, normalizeText, normalizedHash, rawFileHash, sha256, detectEol,
-  skillVersion, VERSION_UNREADABLE, hostId, toPosix, ok, fail, validateRunId, secureDir, ENV_TEMPLATE_RE, classifyEnvTemplate,
+  skillVersion, SHIPPED, VERSION_UNREADABLE, hostId, toPosix, ok, fail, validateRunId, secureDir, ENV_TEMPLATE_RE, classifyEnvTemplate, envValueLines, templateLines,
   writeInRepo, readInRepo, assertNotLink, SKILL_DIR, gitDirtyPaths, TEMPLATE_RECORD, compareVersions, policyMissing, POLICY_MISSING, recordedVersionIssue, RETIRED_TOOLS,
 } from './lib.mjs';
 import { blockHashes, outsideContent } from './blocks.mjs';
@@ -904,6 +904,12 @@ function readTemplateRecord() {
 /** true when both raw hashes are the recorded ones: the merge read these installed bytes and staged these. */
 const templateMatches = (record, installedSha, stagedSha) => record.hashes !== null
   && record.hashes.templateSha256 === installedSha && record.hashes.stagedSha256 === stagedSha;
+/** What commit does with .ai/manifest.json, which is no drafted file and so no entry of the file list. */
+const manifestAction = (after, priorSha) => ({
+  target: MANIFEST_REL,
+  action: after === null || sha256(manifestJson(after)) === priorSha ? 'unchanged' : priorSha === null ? 'create' : 'modify',
+});
+const manifestJson = (after) => Buffer.from(JSON.stringify(after, null, 2) + '\n');
 const isTemplateOp = (o) => o.origin === 'vault' && ENV_TEMPLATE_RE.test(o.target);
 
 function readableVersion() {
@@ -1296,16 +1302,6 @@ function textDiff(target, oldBuf, newBuf, oldName = `a/${target}`) {
 }
 
 const shippedPolicy = () => shippedFile(POLICY_REL).src.toString('utf8');
-// Shipped files that setup installs as they are, each for its exact target. The runtime files come from the catalog.
-const SHIPPED = new Map([
-  [POLICY_REL, 'data/secret-paths.json'],
-  ['.ai/agents/reviewer.md', 'assets/agents/reviewer.md'],
-  ['.ai/agents/docs-sync.md', 'assets/agents/docs-sync.md'],
-  ['.claude/agents/reviewer.md', 'assets/wrappers/claude-reviewer.md'],
-  ['.claude/agents/docs-sync.md', 'assets/wrappers/claude-docs-sync.md'],
-  ['.codex/agents/reviewer.toml', 'assets/wrappers/codex-reviewer.toml'],
-  ['.codex/agents/docs_sync.toml', 'assets/wrappers/codex-docs_sync.toml'],
-]);
 /** The trusted { source, src } of a shipped target, or undefined for any other file, which reads nothing. */
 function shippedFile(target) {
   const source = SHIPPED.get(target);
@@ -1384,6 +1380,48 @@ function maskEnv(buf, masks) {
   }), 'utf8');
 }
 
+/** The entries of `list` that `other` lacks, by `key`; a repeated one counts once for each time. */
+function lacking(list, other, key) {
+  const left = new Map();
+  for (const x of other) left.set(key(x), (left.get(key(x)) ?? 0) + 1);
+  return list.filter((x) => {
+    const n = left.get(key(x)) ?? 0;
+    left.set(key(x), n - 1);
+    return n <= 0;
+  });
+}
+
+// A comment without `NAME=value` and without a URL that holds a password, or an empty assignment.
+const NEW_TEMPLATE_LINE = /^\s*(?:#(?!.*=\s*\S)(?!.*:\/\/[^/\s]*:[^@\s]+@).*|[A-Za-z_][A-Za-z0-9_.]*=)$/;
+
+/**
+ * What changes in the root template: names with value classifications, and the text of a new line only when it is a
+ * comment without a value or an empty assignment. Any other new line can hold a value, so only its number is shown. The block markers are left out.
+ */
+function templateReview(o) {
+  const [before, after] = [o.cur ?? '', o.draft].map((b) => b.toString('utf8'));
+  const [was, now] = [before, after].map(classifyEnvTemplate);
+  const byName = (e) => `${e.name} ${e.valueState}`;
+  const added = lacking(now, was, byName);
+  // A merge only inserts lines at one place. Between the common start and end of both texts are then exactly the new lines;
+  // when an old line is missing too, this is no merge and no text is shown.
+  // Blank lines do not count: the merge drops them before the place where it writes.
+  const [old, next] = [before, after].map((text) => templateLines(text.replace(/^\uFEFF/, '')).map((text, i) => ({ text, line: i + 1 })).filter((l) => l.text.trim() !== ''));
+  let start = 0;
+  while (start < old.length && old[start].text === next[start]?.text) start++;
+  let end = 0;
+  while (end < old.length - start && end < next.length - start && old[old.length - 1 - end].text === next[next.length - 1 - end].text) end++;
+  const inserted = start + end === old.length;
+  const hidden = envValueLines(after);
+  const shown = (text, line) => inserted && !hidden.has(line) && NEW_TEMPLATE_LINE.test(text);
+  return {
+    unchanged: now.length - added.length, added, removed: lacking(was, now, byName),
+    newLines: next.slice(start, next.length - end)
+      .filter(({ text }) => !/^# project-setup:(?:begin|end) id=env-example$/.test(text))
+      .map(({ line, text }) => ({ line, text: shown(text, line) ? text : '<not shown>' })),
+  };
+}
+
 /**
  * File and vault reports. Vault files are shown only as key names and value classifications, never as text. A new shipped
  * file, and one that replaces proven shipped text, is compared with its source in the skill: the review holds only what
@@ -1395,10 +1433,7 @@ function renderReview(ops, version, prior) {
   for (const o of [...ops].sort(byTarget)) {
     // The review of a create relies on an absent target; one that appeared since the checks is drift.
     if (o.preRawSha === null && targetExists(o.target)) failDrift({ target: o.target, what: DRIFT.target });
-    if (o.origin === 'vault') {
-      vault.push({ target: o.target, action: o.action, classification: 'env-template', before: o.cur === null ? [] : classifyEnvTemplate(o.cur.toString('utf8')), after: classifyEnvTemplate(o.draft.toString('utf8')) });
-      continue;
-    }
+    if (o.origin === 'vault') { vault.push({ target: o.target, action: o.action, classification: 'env-template', ...templateReview(o) }); continue; }
     const same = o.cur !== null && o.cur.equals(o.draft);
     // An unchanged file is not written, so it has no diff; a draft with other bytes is stated instead.
     const notes = o.action === 'unchanged' && !same ? ['only line endings, a byte order mark or the last newline differ; commit does not write this file']
@@ -1473,7 +1508,7 @@ function preparedReview(planBuf) {
     if (!e || !e.c3) throw e;
     failCode(e.c3.code, e.c3.error, 3, { target: e.c3.target });
   }
-  return { prepared: true, planSha256: sha256(planBuf), ...renderReview(ops, version, prior), metadataOps: shortOps(plan.metadataOps), metadataRequests: null, ...(security ? { security } : {}) };
+  return { prepared: true, planSha256: sha256(planBuf), manifest: manifestAction(plan.manifestAfter, plan.manifestPreRawSha), ...renderReview(ops, version, prior), metadataOps: shortOps(plan.metadataOps), metadataRequests: null, ...(security ? { security } : {}) };
 }
 
 /** Unprepared review: the same checks as prepare, without approvals; the first refusal, in target order, is reported. */
@@ -1560,8 +1595,8 @@ else if (cmd === 'diff') {
     if (p.io) failCode('APPLY_DIFF_IO', `cannot read draft review input: ${p.io}`, 2);
     review = p.buf !== null ? preparedReview(p.buf) : unpreparedReview();
   } catch (e) { if (!isFsFailure(e)) throw e; failFs(e); }
-  const { prepared, planSha256, files, vault, metadataOps, metadataRequests, security } = review;
-  ok({ root: toPosix(root), runId, prepared, planSha256, files, vault, metadataOps, metadataRequests, ...(security ? { security } : {}) });
+  const { prepared, planSha256, manifest, files, vault, metadataOps, metadataRequests, security } = review;
+  ok({ root: toPosix(root), runId, prepared, planSha256, ...(manifest ? { manifest } : {}), files, vault, metadataOps, metadataRequests, ...(security ? { security } : {}) });
 }
 
 // --------------------------------------------------------------- prepare ----
@@ -1606,11 +1641,12 @@ else if (cmd === 'prepare') {
     planSha256: sha256(readInRepo(root, PLAN_REL)),
     changed: writes.length,
     unchanged: a.ops.length - writes.length,
+    manifest: manifestAction(manifestAfter, a.priorSha),
     ops: writes.map(({ target, action, origin, linesBefore, linesAfter, uncommittedUserChanges, userContentChange, userContentReasons }) => ({ target, action, origin, linesBefore, linesAfter, uncommittedUserChanges, userContentChange, userContentReasons })),
     ownershipOverrides: a.requests['ownership.json'].data,
     metadataChanged: metadataOps.length,
     metadataOps,
-    review: `Review with: node <SKILL_DIR>/scripts/apply.mjs diff --project . --run-id ${runId}. Vault files are shown only as key names and value classifications. The user approves this planSha256; pass it to commit --approved-plan.`,
+    review: `Review with: node <SKILL_DIR>/scripts/apply.mjs diff --project . --run-id ${runId}. The template review shows names with value classifications and new lines without a value. The user approves this planSha256; pass it to commit --approved-plan.`,
   });
 }
 
@@ -1702,7 +1738,7 @@ else if (cmd === 'commit') {
     }
     // The manifest last, exactly as approved: commit never reconstructs records from current target bytes. A
     // metadata-only run writes (and backs up) only this file.
-    apply(MANIFEST_REL, Buffer.from(JSON.stringify(plan.manifestAfter, null, 2) + '\n'), plan.manifestPreRawSha);
+    apply(MANIFEST_REL, manifestJson(plan.manifestAfter), plan.manifestPreRawSha);
     journal.committed = true;
     journal.committedAt = new Date().toISOString();
     saveRunJson(JOURNAL_REL, journal);

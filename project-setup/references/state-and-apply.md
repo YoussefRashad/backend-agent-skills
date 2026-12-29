@@ -89,7 +89,8 @@ Only the owner edits `projectPatterns`, in their own commit.
   Full texts: the installed file, the draft, that source.
 - A managed list that only grew shows its old count and the added entries. `count: 0` means the old list
   was absent or empty, not that the entries are new. `managed-keys.json` or `plan.json` holds all.
-- Vault files show only key names and value classifications. Never open them. A staged template
+- Vault files show only what changes: names with value classifications, new comment lines and empty assignments. Never
+  open them. `manifest` says what commit does with `.ai/manifest.json`. A staged template
   that is not a merge of the installed bytes is refused (`APPLY_TEMPLATE_STALE`, exit 3): merge again.
 - Exit 3 only of `prepare` and of `diff` before it: `APPLY_SKILL_OLDER` (use the named version; if
   unreadable, the owner restores the manifest).

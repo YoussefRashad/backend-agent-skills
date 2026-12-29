@@ -3,7 +3,7 @@ name: project-setup
 description: Set up, migrate, or update shared AI-agent scaffolding for a backend repository so Claude Code and Codex work from the same rules - AGENTS.md as the shared source of truth, CLAUDE.md importing it, shared reviewer and docs-sync agents with thin per-tool wrappers, secret-path protection for both tools, and project docs generated from the actual code. Use this whenever the user wants to set up, install, initialize, re-run, upgrade, or migrate project setup, AGENTS.md, CLAUDE.md, agent docs, or reviewer/docs-sync agents in a repo, including repos with hand-written files and new or empty repos. Treats the codebase as sensitive (fintech-grade), never reads secrets, enforces plan-and-confirm gates, and changes documentation and agent configuration only.
 ---
 
-# project-setup 4.1.0
+# project-setup 4.2.0
 
 Read this file fully, a reference only when a step says so.
 
@@ -11,7 +11,8 @@ In Claude Code you MUST start at the target repository root. Compare the session
 directory (from the environment context) with that root. If it is clearly
 below the root, you MUST stop before any further read, Git command or write and ask for a
 restart from the root: the deny rules and shared rules may be absent, and changing directory
-does not load them. An unknown start is no reason to refuse and no proof that the controls are active.
+does not load them. In another repository, say that the target's deny rules and shared rules are not
+loaded, and go on only if the user accepts that. An unknown start is no reason to refuse and no proof that the controls are active.
 
 ## Non-negotiable rules
 
@@ -76,10 +77,10 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
 2. Run `detect.mjs` and act on every warning first. Without a Git repository, have the user run
    `git init`. A held lock (`references/state-and-apply.md`, "Lock and concurrency") stops the run. So do two
    `project-setup` copies that the same tool can discover (`installConflicts`;
-   `references/claude-code.md`, "Two active copies"). So do tracked protected paths, except the root
-   `.env.example`: list the names, open none; the user decides for each (`references/security.md`,
-   section 1). A secret, or unsure: stopped until removed from Git and rotated. Confirmed as no secret:
-   continue, keep the pattern and report the gap. Names in `secrets.history` do not stop setup.
+   `references/claude-code.md`, "Two active copies"). Tracked protected paths, except the root `.env.example`: open none; put all of them
+   as one question in the summary of step 10 (`references/security.md`, section 1). Names in
+   `secrets.history` do not stop setup.
+   A run that skips that summary asks before its first approval, or lists them in its report if it writes nothing.
 3. Classify the mode with `references/modes.md`. `unsupported`: stop and follow
    detect's message. `invalid`: stop; repair or restore it.
    - If `AGENTS.md` allows normal Git but detect's history result does not: full run only.
@@ -126,17 +127,19 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
 - Claude Code <version|not found> · Codex <version|not found> · OS/shell
 - Codex user config: legacy sandbox vs profiles · Claude instruction-files mode
 ## Security findings (names only)
+- tracked protected paths: secret or not, for each, with any earlier confirmation
 - protected paths, present and in the Git history, or that this check was incomplete
 - recorded protections that are absent (`policy-managed` warnings)
 ## Assumptions / Unknowns
+- new environment names: required, secret, and whether an empty value breaks the application
 ## Plan
 - files to create / merge / leave untouched, in order; policy entries to add
 ```
 
 ### Phase 1 — Draft (after approval)
 
-1. Read `claude-code.md`, `codex.md`, `docs-generation.md` and `state-and-apply.md` in
-   `references/`. Then run `lock.mjs acquire --run-id <id> --agent <claude|codex>`
+1. Only now read `docs-generation.md` and `state-and-apply.md` in `references/`, and `claude-code.md` and
+   `codex.md`; on an update read one of these two only if a file of that tool changes or you run in it. Then run `lock.mjs acquire --run-id <id> --agent <claude|codex>`
    and `apply.mjs init --run-id <id>`.
 2. Runtime tools. Copy the four files in `data/runtime-units.json` byte for byte to
    `.ai/.run/<id>/drafts/.ai/tools/` as one reviewed unit, without reading them. If the user declines to
@@ -161,9 +164,11 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
    node <SKILL_DIR>/scripts/env-keys.mjs merge --template auto --keys <file> --run-id <id>
    ```
 
-   `<file>` is a JSON array of `{ name, required, secret, description, group }` outside
-   protected paths. Ask about unknown required or secret flags. If either stays unknown, omit the row
-   and log it in `TODO.md`. An omitted `secret` means non-secret. Copy a printed manual step into the
+   `<file>` is `.ai/.run/<id>/keys.json`, a JSON array of `{ name, required, secret, commentedOut, description, group }`.
+   Ask about unknown required or secret flags. If either stays unknown, omit the row
+   and log it in `TODO.md`. An omitted `secret` means non-secret. Set `commentedOut: true` when the config code
+   rejects or misreads an empty value: the line becomes `# NAME=`. A name already commented out stays so. Tell the user to
+   comment out each `assignedEmpty` name. Copy a printed manual step into the
    report. Never convert the template to names only.
 
 ### Phase 2 — Review gate, then STOP
