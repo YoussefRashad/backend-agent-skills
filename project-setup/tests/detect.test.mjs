@@ -761,8 +761,8 @@ test('should return null on either side when a version is malformed (A6.5)', () 
   }
 });
 
-for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.2.0', 'current'], ['4.2.0+build', 'current'],
-  ['4.2.0-rc.1', 'current'], ['4.2.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
+for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.3.0', 'current'], ['4.3.0+build', 'current'],
+  ['4.3.0-rc.1', 'current'], ['4.3.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
   test(`should report ${status} when the manifest records ${version} (A6.5)`, t => {
     const invalid = version === 'fixture_unreadable';
     const allow = ['Bash(npm test)'];
@@ -973,4 +973,179 @@ test('should leave out untracked names in node_modules but never a tracked one (
   const { secrets } = success(f.script('detect'));
   assert.deepEqual([...secrets.presentSecretPaths].sort(), ['node_modules2/c.pem', 'own.pem']);
   assert.deepEqual(secrets.trackedSecretPaths, ['node_modules/t/tracked.pem']);
+});
+
+// ---- confirmed paths (4.3) ----
+const npmrc = 'registry=https://registry.example.test/ ' + invented + '\n';
+/** Runs confirm-paths in a fresh run and commits the plan; returns the prepared plan. */
+function confirm(f, id, ...args) {
+  const r = f.forRun(id);
+  r.begin();
+  success(r.script('confirm-paths', ['--run-id', id, ...args], { preload: forbidReads(f, ['.npmrc', 'ca.pem']) }));
+  const plan = success(r.prepare());
+  const shown = success(r.diff());
+  success(r.commit(plan.planSha256));
+  success(r.script('lock', ['release', '--run-id', id]));
+  return shown;
+}
+const names = f => { const { trackedSecretPaths, history: past, confirmed } = history(f).secrets; return { tracked: trackedSecretPaths, past, confirmed }; };
+
+test('should drop a confirmed path until its content changes when detect compares Git object ids (4.3/confirmed)', t => {
+  const f = fixture(t, { '.npmrc': npmrc, 'ca.pem': invented });
+  save(f);
+  f.write('.npmrc', npmrc + '# two\n');
+  save(f);
+  const all = ['.npmrc', 'ca.pem'];
+  assert.deepEqual(names(f), { tracked: all, past: all, confirmed: { tracked: [], history: [] } });
+  const shown = confirm(f, 'run-current', '--path', '.npmrc');
+  const op = shown.metadataOps.find(m => m.kind === 'manifest');
+  assert.equal(op.before, null);
+  assert.deepEqual(op.after.confirmedPaths, { '.npmrc': [f.git('rev-parse', 'HEAD:.npmrc')] });
+  assert.deepEqual(names(f), { tracked: ['ca.pem'], past: all, confirmed: { tracked: ['.npmrc'], history: [] } });
+  confirm(f, 'run-history', '--path', '.npmrc', '--history');
+  assert.equal(JSON.parse(f.get(index)).confirmedPaths['.npmrc'].length, 2);
+  const done = { tracked: ['ca.pem'], past: ['ca.pem'], confirmed: { tracked: ['.npmrc'], history: ['.npmrc'] } };
+  assert.deepEqual(names(f), done);
+  // A run that confirms nothing keeps the record.
+  const plain = f.forRun('run-plain');
+  plain.begin();
+  plain.draft('TODO.md', '# notes\n');
+  const plan = success(plain.prepare());
+  success(plain.commit(plan.planSha256));
+  success(plain.script('lock', ['release', '--run-id', 'run-plain']));
+  assert.deepEqual(names(f), done);
+  // A confirmation of another path keeps the first one.
+  confirm(f, 'run-other', '--path', 'ca.pem', '--history');
+  assert.deepEqual(names(f), { tracked: [], past: [], confirmed: { tracked: all, history: all } });
+  for (const flag of ['assume-unchanged', 'skip-worktree']) {
+    f.git('update-index', '--' + flag, '.npmrc');
+    assert.deepEqual(names(f).tracked, ['.npmrc'], flag);
+    f.git('update-index', '--no-' + flag, '.npmrc');
+    assert.deepEqual(names(f).tracked, [], flag);
+  }
+  f.write('.npmrc', npmrc + 'changed\n');
+  assert.deepEqual(names(f).tracked, ['.npmrc']); // not committed yet
+  f.git('add', '.npmrc');
+  assert.deepEqual(names(f).tracked, ['.npmrc']);
+  save(f);
+  assert.deepEqual(names(f), { tracked: ['.npmrc'], past: ['.npmrc'], confirmed: { tracked: ['ca.pem'], history: ['ca.pem'] } });
+});
+
+test('should count a version that only a merge or another branch holds when history is confirmed (4.3/confirmed-merge)', t => {
+  const f = fixture(t, { '.npmrc': npmrc });
+  save(f);
+  f.git('checkout', '-qb', 'side');
+  f.write('.npmrc', npmrc + 'side\n');
+  save(f);
+  f.git('checkout', '-q', 'main');
+  f.write('other', 'x');
+  save(f);
+  f.git('merge', '-q', '--no-commit', '--no-ff', 'side');
+  f.write('.npmrc', npmrc + 'only in the merge\n');
+  save(f);
+  f.write('.npmrc', npmrc);
+  save(f);
+  // A version that was put back on a merged side branch, and one on a branch that was never merged.
+  f.git('checkout', '-qb', 'back');
+  f.write('.npmrc', npmrc + 'put back\n');
+  save(f);
+  f.write('.npmrc', npmrc);
+  save(f);
+  f.git('checkout', '-q', 'main');
+  f.write('other', 'y');
+  save(f);
+  f.git('merge', '-q', '--no-ff', '-m', 'x', 'back');
+  f.git('branch', '-q', '-D', 'back', 'side');
+  f.git('checkout', '-qb', 'open');
+  f.write('.npmrc', npmrc + 'open\n');
+  save(f);
+  f.git('checkout', '-q', 'main');
+  f.git('config', 'log.follow', 'true');
+  confirm(f, 'run-now', '--path', '.npmrc');
+  assert.deepEqual(names(f).past, ['.npmrc']);
+  confirm(f, 'run-all', '--path', '.npmrc', '--history');
+  assert.equal(JSON.parse(f.get(index)).confirmedPaths['.npmrc'].length, 5);
+  assert.deepEqual(names(f).past, []);
+});
+
+test('should replace or withdraw an earlier call for the path when a run confirms it again (4.3/confirm-again)', t => {
+  const odd = 'east.pem,west.pem';
+  const f = fixture(t, { '.npmrc': npmrc, 'ca.pem': invented, 'east.pem': '1', 'west.pem': '2', [odd]: '3' });
+  save(f);
+  f.write('.npmrc', npmrc + '# two\n');
+  save(f);
+  f.begin();
+  const request = '.ai/.run/' + f.id + '/manifest-metadata.json';
+  const run = (...args) => f.script('confirm-paths', ['--run-id', f.id, ...args]);
+  const versions = (...args) => success(run(...args)).versions;
+  assert.deepEqual(versions('--path', '.npmrc', '--history'), { '.npmrc': 2 });
+  assert.deepEqual(versions('--path', 'ca.pem'), { '.npmrc': 2, 'ca.pem': 1 });
+  assert.deepEqual(versions('--path', '.npmrc'), { '.npmrc': 1, 'ca.pem': 1 });
+  assert.deepEqual(versions('--path', 'ca.pem', '--withdraw'), { '.npmrc': 1 });
+  assert.deepEqual(versions('--path', odd), { '.npmrc': 1, [odd]: 1 });
+  assert.match(run('--path', 'ca.pem', '--withdraw').json.error, /no confirmation/);
+  const plan = success(f.prepare());
+  success(f.commit(plan.planSha256));
+  success(f.script('lock', ['release', '--run-id', f.id]));
+  const again = f.forRun('run-gone');
+  again.begin();
+  const late = (...args) => again.script('confirm-paths', ['--run-id', 'run-gone', '--path', '.npmrc', ...args]);
+  fs.mkdirSync(f.at('.ai/.run/run-gone/confirm.busy'));
+  assert.match(late('--withdraw').json.error, /another confirm-paths call/);
+  fs.rmdirSync(f.at('.ai/.run/run-gone/confirm.busy'));
+  assert.deepEqual(success(late('--withdraw')).versions, { [odd]: 1 });
+  for (const more of [[], ['--history']]) assert.match(late(...more).json.error, /later run/); // nothing comes back
+  assert.equal(f.exists('.ai/.run/run-gone/confirm.busy'), false);
+  const gone = success(again.prepare());
+  success(again.commit(gone.planSha256));
+  success(again.script('lock', ['release', '--run-id', 'run-gone']));
+  assert.deepEqual(Object.keys(JSON.parse(f.get(index)).confirmedPaths), [odd]);
+  for (const bad of ['null', '[]', '{"confirmedPaths":[]}']) {
+    f.write(request, bad);
+    const r = run('--path', 'ca.pem');
+    assert.equal(r.code, 2, r.stderr);
+    assert.match(r.json.error, /invalid run request/);
+  }
+});
+
+test('should refuse a confirmation that would not say what it means (4.3/confirm-refused)', t => {
+  const f = fixture(t, { '.npmrc': npmrc, 'a.txt': 'x', 'config/.env.local': invented, '.env.d/x': invented });
+  f.git('add', '-Af');
+  f.git('commit', '-qm', 'x');
+  f.write('new.pem', invented);
+  f.begin();
+  const run = (paths, ...more) => f.script('confirm-paths', ['--run-id', f.id, ...(paths ? ['--path', paths] : []), ...more]);
+  for (const [paths, text, code] of [[null, /usage/, 1], ['config/.env.local', /environment file/, 3], ['.env.d/x', /environment file/, 3], ['a.txt', /not a protected path/, 3],
+    ['new.pem', /uncommitted changes/, 3], ['none.pem', /not tracked/, 3]]) {
+    const r = run(paths);
+    assert.equal(r.code, code, r.stdout);
+    assert.match(r.json.error, text);
+  }
+  f.write('.npmrc', npmrc + 'x');
+  assert.match(run('.npmrc', '--history').json.error, /uncommitted changes/);
+  assert.equal(f.exists('.ai/.run/' + f.id + '/manifest-metadata.json'), false);
+  f.git('checkout', '-q', '--', '.npmrc');
+  f.git('update-index', '--skip-worktree', '.npmrc');
+  assert.match(run('.npmrc').json.error, /skip-worktree/);
+  f.git('update-index', '--no-skip-worktree', '.npmrc');
+  assert.equal(f.exists('.ai/.run/' + f.id + '/manifest-metadata.json'), false);
+  f.git('clone', '-q', '--depth=1', pathToFileURL(f.root).href, '../shallow');
+  f.write('../shallow/.ai/.run/run-s/x', '');
+  assert.match(f.script('confirm-paths', ['--run-id', 'run-s', '--path', '.npmrc', '--history'], { cwd: f.at('../shallow') }).json.error, /shallow/);
+  // The one version that a shallow clone has says nothing about the others.
+  f.write('../shallow/' + index, manifest({}, { confirmedPaths: { '.npmrc': [f.git('rev-parse', 'HEAD:.npmrc')] } }));
+  assert.deepEqual(history(f, { cwd: f.at('../shallow') }).secrets.confirmed, { tracked: ['.npmrc'], history: [] });
+});
+
+test('should call a manifest invalid when its confirmed paths are malformed (4.3/confirmed-shape)', t => {
+  const f = fixture(t, { '.npmrc': npmrc });
+  save(f);
+  const id = f.git('rev-parse', 'HEAD:.npmrc');
+  for (const [value, status] of [[{ '.npmrc': [id] }, 'current'], [{ '.npmrc': [] }, 'invalid'], [{ '.npmrc': ['abc'] }, 'invalid'], [{ '.npmrc': id }, 'invalid'],
+    [{ '../x': [id] }, 'invalid'], [{ '.env.local': [id] }, 'invalid'], [[], 'invalid']]) {
+    f.write(index, manifest({}, { confirmedPaths: value }));
+    const j = history(f);
+    assert.equal(j.ai.manifest.status, status, JSON.stringify(value));
+    assert.deepEqual(j.secrets.trackedSecretPaths, status === 'current' ? [] : ['.npmrc']);
+  }
 });

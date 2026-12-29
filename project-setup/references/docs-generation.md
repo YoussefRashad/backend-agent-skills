@@ -7,7 +7,7 @@ that something is unknown or open, look for the answer in the project's own docs
 ## Drafting managed blocks
 
 Draft a new file as the whole rendered template, except `.gitignore`. In an existing file, replace or
-append one block at a time; `--content` names a file with the block body, without markers or blank lines at its ends:
+append one block at a time; `--content` names a file with the block body, without markers. A new body has no blank lines at its ends; for an existing block keep those it has:
 
 ```text
 node <SKILL_DIR>/scripts/blocks.mjs upsert --file <path> --id <block> --content <file> --run-id <id>
@@ -28,13 +28,13 @@ treats `@` as text and Claude would expand it eagerly through the `CLAUDE.md` im
 - `{{DB_CHANGE_POLICY}}`: what the project actually does (ORM migrations, manual reviewed DDL,
   mixed), from migration folders, scripts, docs and DDL files. Do not impose migrations on a project
   that applies DDL manually; describe its policy and its review step.
-- `{{GIT_RULE}}`: one of these lines, unchanged: the second when `secrets.history` has a name or detect
+- `{{GIT_RULE}}`: one of these lines, unchanged: the second when `secrets.history`, corrected by this run's `confirm-paths.mjs` calls, has a name or detect
   warned that the check failed or was incomplete, otherwise the first. Decide again on every run.
 
   > Normal Git is fine for diffs and history; never name a protected path in a Git command.
 
   > Read diffs and history only via `node .ai/tools/git-safe.mjs` (uncommitted changes: `review-diff --base HEAD`):
-  > the Git history holds protected files, or its check was incomplete.
+  > the Git history holds files protected by name, or its check was incomplete.
 
 - `{{VERIFIED_COMMANDS}}`: real scripts with a one-line purpose. Mark destructive or
   production-affecting ones (`migration:run`, deploy scripts) with "ask before running".

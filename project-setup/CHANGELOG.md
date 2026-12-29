@@ -1,5 +1,22 @@
 # Changelog
 
+## 4.3.0
+
+An update from 4.2.0 needs no manual step.
+
+- The owner's confirmation that a tracked protected file, such as an `.npmrc` without a token, holds no secret is recorded once.
+  `confirm-paths.mjs`, one path a call, stores the Git object ids of the confirmed contents in `.ai/manifest.json` (`confirmedPaths`) through the
+  reviewed plan and reads no file body. Detect lists such a path under the new `secrets.confirmed`, no longer under
+  `secrets.trackedSecretPaths`, and asks again when the content changes, also for an edit that Git was told to ignore. With `--history` it covers every
+  earlier version; the path then also leaves `secrets.history`, and the same full run writes the Git rule that allows normal Git when
+  no other path is left there. `--withdraw` removes a confirmation. The path stays protected. An `.env*` path is never recorded.
+- The Git rule and its warning say that a file is protected by its name, not that a secret was found.
+- The template review lists the names that are new as a comment (`commentedOut`).
+- A session started in another repository reads nothing there before the user accepts it; an agent without the user returns
+  the question.
+- Smaller fixes: the instructions keep the blank lines at the ends of an existing block, `keys.json` holds only the new names, and detect no
+  longer lists `.gitignore` as a run.
+
 ## 4.2.0
 
 Improvements from the first real update to 4.1.0. An update from 4.1.0 needs no manual step.

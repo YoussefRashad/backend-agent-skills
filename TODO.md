@@ -103,10 +103,14 @@ Nest 11. See `backend-standards/SKILL.md` § "Nest 12".
   twice on a clone of a public NestJS backend (2026-12-28). Not measured: an interactive session, a private production
   repository, the policy update that only adds driven by a model, and some fixes in a live run
   (`project-setup/RELEASE-NOTES-4.0.0.md`, "Not measured in 4.0.0").
-- project-setup 4.2.0: no model has driven the "Environment names only" run, the question before a full rerun, or the
-  texts new in 4.2.0 (one question for tracked protected paths, a start in another repository, `commentedOut`). They are
-  tested as scripts or written as instructions only. The update to 4.1.0 ran once on a private repository, up to the
-  approval of the plan.
+- project-setup: no model has driven the "Environment names only" run, the question before a full rerun, or the confirmation
+  of a protected path (`confirm-paths.mjs`, 4.3.0) in a live run. The update to 4.2.0 ran once on a private repository, up
+  to the approval of the plan (2026-12-29).
+- project-setup 4.3.0: a confirmation covers what is in Git when `confirm-paths.mjs` runs, not when the owner answered: a version
+  committed or fetched in between counts as confirmed. Versions hidden by `.git/info/grafts` are not seen. Setup does not ask again about
+  the earlier versions of a path whose current content alone was confirmed: the strict Git rule stays until the owner asks.
+- project-setup 4.3.0: when every version of a protected file is confirmed, `AGENTS.md` allows normal Git again. A secret
+  added to that file later can show in a raw diff until the next setup run finds the new content.
 - project-setup `env-keys.mjs`: a value in a commented-out line such as `# TOKEN=...` is not classified or reported, and
   `# NAME: value` does not count as a commented-out name.
 - project-setup wrapper drafts: headless Claude Code refuses writes below `.claude/agents/`, also inside

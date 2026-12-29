@@ -21,6 +21,7 @@ const detect = 'scripts/detect.mjs';
 const validate = 'scripts/validate.mjs';
 const install = 'install/install.mjs';
 const envKeys = 'scripts/env-keys.mjs';
+const confirmPaths = 'scripts/confirm-paths.mjs';
 
 // ID, suite, exact test name, source, unique search string, replacement.
 const rows = [
@@ -249,7 +250,7 @@ const rows = [
     'assets/tools/review-diff.mjs', "['diff-index', ...INVENTORY, M,", "['diff-index', ...INVENTORY, B,"],
   ['P195', 'policy', 'should match only intended names when applying **/_netrc (A6.3)',
     'data/secret-paths.json', '"**/_netrc"', '"**/_netrcx"'],
-  ['P220', 'apply', 'should allow review and prepare when the recorded version is 4.2.0 (A6.5)',
+  ['P220', 'apply', 'should allow review and prepare when the recorded version is 4.3.0 (A6.5)',
     'scripts/lib.mjs', 'compareVersions(recorded, running) > 0', 'compareVersions(recorded, running) >= 0'],
   ['P225', 'validate', 'should skip every environment descendant when the installed policy omits both rules (A6.1)',
     'scripts/validate.mjs', "'**/.env*/**', ", ''],
@@ -445,6 +446,36 @@ const rows = [
     blocks, '/\\/CLAUDE\\.md$/.test(rel)', 'false'],
   ['shipped-link', 'upgrade', 'should know every block that setup ships, nested and linked files included (4.2/shipped-places)',
     blocks, "template.replace(' (imported above)', '')", 'template'],
+  ['confirm-dirty', 'detect', 'should drop a confirmed path until its content changes when detect compares Git object ids (4.3/confirmed)',
+    detect, '!dirty.has(p) && ', ''],
+  ['confirm-every', 'detect', 'should drop a confirmed path until its content changes when detect compares Git object ids (4.3/confirmed)',
+    confirmPaths, 'ids.every((id)', 'ids.some((id)'],
+  ['confirm-keep', 'detect', 'should drop a confirmed path until its content changes when detect compares Git object ids (4.3/confirmed)',
+    confirmPaths, 'request.confirmedPaths ?? prior', 'request.confirmedPaths ?? {}'],
+  ['confirm-hidden', 'detect', 'should drop a confirmed path until its content changes when detect compares Git object ids (4.3/confirmed)',
+    detect, ' && !hidden.includes(p)', ''],
+  ['confirm-all-refs', 'detect', 'should count a version that only a merge or another branch holds when history is confirmed (4.3/confirmed-merge)',
+    confirmPaths, "'--all',", ''],
+  ['confirm-again', 'detect', 'should replace or withdraw an earlier call for the path when a run confirms it again (4.3/confirm-again)',
+    confirmPaths, '...(prior[p] ?? [])', '...(record[p] ?? [])'],
+  ['confirm-withdrawn', 'detect', 'should replace or withdraw an earlier call for the path when a run confirms it again (4.3/confirm-again)',
+    confirmPaths, 'if (Object.hasOwn(prior, p) && !Object.hasOwn(record, p)) fail', 'if (false) fail'],
+  ['confirm-incomplete', 'detect', 'should refuse a confirmation that would not say what it means (4.3/confirm-refused)',
+    detect, 'history.issue ? [] : known', 'known'],
+  ['confirm-flag', 'detect', 'should refuse a confirmation that would not say what it means (4.3/confirm-refused)',
+    confirmPaths, 'if (hiddenEdits(root, [p]).length) fail', 'if (false) fail'],
+  ['confirm-commit', 'detect', 'should drop a confirmed path until its content changes when detect compares Git object ids (4.3/confirmed)',
+    apply, '...(confirmed !== undefined ? { confirmedPaths: confirmed } : {}), ', ''],
+  ['confirm-merge', 'detect', 'should count a version that only a merge or another branch holds when history is confirmed (4.3/confirmed-merge)',
+    confirmPaths, "'--diff-merges=separate', ", "'--no-merges', "],
+  ['confirm-env', 'detect', 'should refuse a confirmation that would not say what it means (4.3/confirm-refused)',
+    confirmPaths, 'if (isEnvironmentPath(p)) fail', 'if (false) fail'],
+  ['confirm-unsaved', 'detect', 'should refuse a confirmation that would not say what it means (4.3/confirm-refused)',
+    confirmPaths, 'if (gitDirtyPaths(root).includes(p)) fail', 'if (false) fail'],
+  ['confirm-shallow', 'detect', 'should refuse a confirmation that would not say what it means (4.3/confirm-refused)',
+    confirmPaths, "stdout !== 'false')", "stdout === 'never')"],
+  ['confirm-shape', 'detect', 'should call a manifest invalid when its confirmed paths are malformed (4.3/confirmed-shape)',
+    'scripts/ownership.mjs', "if (own(value, 'confirmedPaths') && confirmedPathsIssue(value.confirmedPaths))", 'if (false)'],
   ['complete-expression', 'validate', 'should distinguish prose from assigned values on each line (A7.C3)',
     validate, '|\\.?(?:[\\s"\'`,;)]|$))', ')?'],
 ];

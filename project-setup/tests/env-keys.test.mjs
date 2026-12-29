@@ -349,7 +349,7 @@ function staged(t) {
 test('should review only names and restore exact bytes when a vault change is rolled back (R93/C9/vault R97/C9/template-boundary)', t => {
   const f = staged(t);
   const expected = [{ target: template, action: 'modify', classification: 'env-template',
-    unchanged: 2, added: [entry('NEW', 7, 'empty')], removed: [],
+    unchanged: 2, added: [entry('NEW', 7, 'empty')], removed: [], commentedOut: [],
     newLines: block.trimEnd().split('\n').slice(1, -1).map((text, i) => ({ line: i + 5, text })) }];
   const preview = report(f.diff(), 0);
   assert.equal(preview.prepared, false);

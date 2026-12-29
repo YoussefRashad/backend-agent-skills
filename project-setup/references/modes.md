@@ -91,10 +91,10 @@ included.
 session does it, not an agent. It reads only `references/report.md` and what these steps name:
 
 1. Check each name, its `required` and `secret` flags and whether an empty value breaks the application
-   (`commentedOut`) in the config code. Show them, with the question about tracked protected paths, ask about an unknown flag
+   (`commentedOut`) in the config code. Show them, with the question about tracked protected paths (`references/security.md`, section 1), ask about an unknown flag
    and wait for approval.
-2. `lock.mjs acquire`, `apply.mjs init`, `env-keys.mjs merge` (`SKILL.md`, Phase 1). Nothing added and
-   no note resolved: Phase 5.
+2. `lock.mjs acquire`, `apply.mjs init`, `env-keys.mjs merge` (`SKILL.md`, Phase 1). Nothing added, confirmed or
+   resolved: Phase 5.
 3. Draft only `TODO.md`, without the notes this run resolves.
 4. `SKILL.md`: Phase 2 from step 2, with `--mode update`; Phase 3, steps 1 and 2; Phase 5.
 
