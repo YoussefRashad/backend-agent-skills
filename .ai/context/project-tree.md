@@ -16,7 +16,7 @@ backend-agent-skills/
 ├── toolchain-config/           skill 2 — the canonical ESLint/Prettier/tsconfig baseline
 │   ├── SKILL.md                diff-and-ask workflow
 │   └── templates/              eslint · prettier · tsconfig · husky · security-scan
-├── project-setup/              skill 3 — shared Claude Code + Codex agent scaffolding (4.3.0)
+├── project-setup/              skill 3 — shared Claude Code + Codex agent scaffolding (4.3.1)
 ├── pr-review/SKILL.md          skill 4 — per-PR multi-lane review (general-purpose)
 ├── audit/SKILL.md              skill 5 — full-codebase safety net (general-purpose)
 ├── scripts/check-versions.mjs  version-stamp guard (run by `npm run check` and CI)
@@ -31,14 +31,14 @@ it does not apply to any of them, and none carries a `templates/version.json`. T
 skills" in `backend-standards/SKILL.md`.
 
 `pr-review` and `audit` are single `SKILL.md` files. `project-setup` is a versioned release
-(`project-setup/VERSION` is `4.3.0`) with its own layout: `SKILL.md`,
+(`project-setup/VERSION` is `4.3.1`) with its own layout: `SKILL.md`,
 `references/`, `assets/`, `data/`, `scripts/`, `install/` (installer), `tests/`, `evals/`,
 `README.md`, `CHANGELOG.md` and release notes. It is excluded from Prettier (`.prettierignore`)
 because it ships its files as they are and installed projects are compared with them — do not edit
 it as a side effect of other work.
 
 It has one test suite, `npm run test:ps`, which CI runs on Linux and Windows with Node 22 and 24.
-`project-setup/tests/mutate.mjs` (breaks 228 protections in throwaway copies) and the live
+`project-setup/tests/mutate.mjs` (breaks 230 protections in throwaway copies) and the live
 measurement `project-setup/tests/live/root-start.md` are run by hand. The suite also caps the size
 of the instruction files (68,000 bytes in all for a plain run, and an own limit for each of the other
 files listed in `budgets.test.mjs`) and of `tests/` (1,000,000 bytes in all; 15,000 lines of specs and

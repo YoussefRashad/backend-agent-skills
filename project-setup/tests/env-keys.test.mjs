@@ -828,7 +828,27 @@ test('should name an empty assignment that should be commented out (4.2/assigned
     assert.deepEqual(mergeTemplateText(`EMPTY=${value}\n`, rows.slice(0, 1)).assignedEmpty, ['EMPTY'], value);
   for (const value of ['0', ' x # note', '"# note"', '"\n#x\n"'])
     assert.deepEqual(mergeTemplateText(`EMPTY=${value}\n`, rows.slice(0, 1)).assignedEmpty, [], value);
-  assert.equal(classifyEnvTemplate('TOKEN= # value\n')[0].valueState, 'possible-real-secret'); // stays the stricter state
+});
+
+test('should call a value empty when only a plain comment follows the name (4.3.1/comment-only)', t => {
+  const state = line => classifyEnvTemplate(line + '\n')[0].valueState;
+  for (const line of ['TOKEN=        # required \u2014 private bucket', 'TOKEN= # value', 'TOKEN=# note', 'TOKEN=\t#', 'export TOKEN = # a # b', 'TOKEN: # note', 'PORT= # note',
+    'TOKEN= # see https://docs.example.test/v2/authentication', 'TOKEN= # at least sixteencharacters long', 'TOKEN=## note',
+    'TOKEN= # same as AWS_S3_PRIVATE_BUCKET_NAME', 'TOKEN= # a base64-encoded-32-byte-value', 'TOKEN= # see https://docs.example.test:8443/@team/help',
+    'TOKEN= # see http://localhost:8025?to=qa@example.test', 'TOKEN= # see http://localhost:8025#qa@example.test',
+    'TOKEN= # fixture0value0a'])
+    assert.equal(state(line), 'empty', line);
+  // A value typed behind the sign, or a key inside the comment, is still reported.
+  for (const line of ['TOKEN=#fixture', 'TOKEN= #fixture', 'TOKEN= # fixture0value0ab', 'TOKEN= # key_fixturevaluefixture0', 'TOKEN= # was scheme://user:fixture@host.invalid', 'TOKEN=x # note'])
+    assert.equal(state(line), 'possible-real-secret', line);
+  const long = 'TOKEN= # ' + '0'.repeat(200000);
+  const since = Date.now();
+  assert.equal(state(long), 'empty');
+  assert.ok(Date.now() - since < 2000, 'a long comment takes linear time');
+  assert.equal(state('PORT= #5'), 'non-placeholder');
+  assert.equal(state('TOKEN="# note"'), 'possible-real-secret');
+  const r = call(envProject(t, { [template]: 'PRIVATE_BUCKET=   # required\nPORT= # note\n' }), inspect);
+  assert.deepEqual([r.containsValues, r.possibleRealSecrets, r.manualSteps], [false, [], []]);
 });
 
 test('should refuse a description that reads like an assignment (4.2/description)', () => {

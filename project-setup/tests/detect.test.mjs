@@ -761,8 +761,8 @@ test('should return null on either side when a version is malformed (A6.5)', () 
   }
 });
 
-for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.3.0', 'current'], ['4.3.0+build', 'current'],
-  ['4.3.0-rc.1', 'current'], ['4.3.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
+for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.3.1', 'current'], ['4.3.1+build', 'current'],
+  ['4.3.1-rc.1', 'current'], ['4.3.2-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
   test(`should report ${status} when the manifest records ${version} (A6.5)`, t => {
     const invalid = version === 'fixture_unreadable';
     const allow = ['Bash(npm test)'];
