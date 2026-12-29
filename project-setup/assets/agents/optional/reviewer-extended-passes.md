@@ -41,7 +41,8 @@ source addition can silently fall through to null or another fallback. You MUST 
 when it is missing. Copies from sources outside the repository remain subject to ordinary review.
 
 You MUST report a missing guard as a suggestion with severity INFO; on its own it never makes
-the verdict block. A source extension is a drift scenario, not evidence of a current bug.
+the verdict block. A stricter severity rule of the project wins over both. A source extension is
+a drift scenario, not evidence of a current bug.
 If a current consumer misreads the fallback, you MUST instead report that reachable defect with
 its normal classification, severity and verdict effect; this rule MUST NOT downgrade it.
 Use the Consumer pass and Boundary pass to establish the fallback's meaning at its consumers.

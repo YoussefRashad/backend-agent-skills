@@ -97,14 +97,14 @@ Nest 11. See `backend-standards/SKILL.md` § "Nest 12".
   measured: the TUI, macOS, Linux, Codex, other models, sessions with user-level settings and plugins
   loaded, and a directory whose reported case differs from disk
   (`project-setup/RELEASE-NOTES-4.0.0.md`, "Measured scope").
-- project-setup test suite: run by hand on 2026-12-28, on Linux and on Windows 11,
-  both with Node 22 and 24. The four GitHub CI jobs have not run yet.
-  macOS is not tested. When the four CI jobs are green, keep only the macOS part.
+- project-setup test suite: macOS is not tested.
 - project-setup 4.0.0 full runs: new setup ran six times, adopt once and the update from 3.2.0 eight times,
   headless, on synthetic repositories (2026-12-26 to 2026-12-28); two more updates by script, without a model; adopt by Codex
   twice on a clone of a public NestJS backend (2026-12-28). Not measured: an interactive session, a private production
   repository, the policy update that only adds driven by a model, and some fixes in a live run
   (`project-setup/RELEASE-NOTES-4.0.0.md`, "Not measured in 4.0.0").
+- project-setup 4.1.0: the "Environment names only" run and the question before a full rerun are tested as scripts or
+  written as instructions only; no model has driven either yet.
 - project-setup wrapper drafts: headless Claude Code refuses writes below `.claude/agents/`, also inside
   the run's drafts folder, so the owner must copy the two Claude wrappers there. The instructions describe the step for the wrappers since 2026-12-26; it was not measured in
   an interactive session.
@@ -129,12 +129,11 @@ Nest 11. See `backend-standards/SKILL.md` § "Nest 12".
   `permissions` key such as `defaultMode` shows only in the diff.
 - project-setup `merge-claude-settings.mjs` says only "invalid manifest" for a schema 2 manifest.
   Detect stops the run earlier with the full instruction.
-- project-setup 4.1.0 candidates:
+- project-setup candidates for a later version:
   - split `apply.mjs`, with one analysis path for prepare, both reviews and commit;
   - fewer modes, and a redesign of the evals;
   - the environment-template step: the owner keeps it for now;
   - installer changes and new secret patterns;
-  - name `review-diff --base HEAD` for uncommitted changes in the `AGENTS.md` template;
   - tests: drop part of the TOML table; run `mutate.mjs` before and after;
   - default patterns for `*.tfstate` and service-account files;
   - validate does not warn about a project that a newer version set up;
@@ -155,8 +154,11 @@ Nest 11. See `backend-standards/SKILL.md` § "Nest 12".
   - setup reads and prints the `VERSION` of its own running copy also when a project pattern covers it;
   - a manifest that somebody saved again in another encoding than UTF-8 can lose special characters in its paths;
   - a number above 2^53 in an extra field of `.ai/security-paths.json` is rounded when an update rewrites the file.
-- project-setup limits found by the evaluations of 2026-12-27, not fixed:
-  - a real multi-line value in `.env.example` can show the end of a line as a name;
+- project-setup limits found by the evaluations of 2026-12-27 and 2026-12-29, not fixed:
+  - a value without quotes in `.env.example` that runs over several lines, or starts on the line after `NAME:`, can show
+    the end of a line as a name;
+  - a plugin switched off with `enabledPlugins` still counts when its marketplace clone below `plugins/marketplaces/` holds
+    the skill too;
   - `review-diff` and `grep` over the whole repository refuse from about 150 tracked protected files on;
   - `apply.mjs status` and `rollback` give a stack trace for a damaged journal;
   - `apply.mjs cleanup` does not check the lock.

@@ -1,5 +1,26 @@
 # Changelog
 
+## 4.1.0
+
+Small fixes after the first update of a real project. An update from 4.0.0 needs no manual step,
+unless `.env.example` has a quoted value without a clear end: the owner corrects it first.
+
+- `env-keys.mjs` and the template review no longer report a line inside a quoted multi-line value as a name. A quoted
+  value without a clear end is refused (`ENV_TEMPLATE_QUOTE`, with the line number), because nobody can tell where the names go on. A name
+  written as `NAME: value` counts as present.
+- docs-sync lists new environment names, corrects `TODO.md` notes that the change made false, and checks its own edits
+  with `review-diff`. A short "Environment names only" run adds the names to `.env.example`
+  (`references/modes.md`).
+- A rerun with the same version, no drift and a Git rule that is still safe asks before the full run. It says that the docs were not compared with
+  the code.
+- The Git rule in `AGENTS.md` is one fixed sentence, chosen from what detect found in the Git history.
+- Detect ignores a plugin copy that `enabledPlugins` switches off with an explicit `false`. When the plugin or a settings
+  layer is unknown, or another active path leads to the same copy, it still counts.
+- Generated docs, `TODO.md` included, name the check or the code behind a claim about runtime behaviour, or say "unverified".
+- A stricter severity rule of the project wins over the optional reviewer passes.
+- The report names the `.prettierignore` entries that a project with Prettier needs. codex.md says that custom agents load
+  only in a trusted project.
+
 ## 4.0.0
 
 The slim release: the same protections, about half the instruction text, one test suite in CI. 3.3.0

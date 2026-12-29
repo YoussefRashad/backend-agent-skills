@@ -67,7 +67,6 @@ review.
   every protected test file. Report the backend Codex shows.
 - Profiles cover local sandboxed commands only, not MCP servers, connectors, web search or browser
   tools.
-- Treat the profile as unverified: setup does not verify it at run time.
 
 The skill never creates or edits `.codex/config.toml`. If one exists, say in the Phase 0 summary
 what matters (for example, it sets `sandbox_mode`).
@@ -118,6 +117,8 @@ Phase 3; validate only after a successful commit. If `.codex/` was already creat
 
 - Start Codex at the repository root; ask it to quote the first bullet of the `critical-rules`
   block.
+- Custom agents load only when the user's Codex settings trust the project. An isolated run
+  without the user configuration loads none.
 - Ask it to spawn `reviewer` on a tiny range and state where its definition came from
   (`.ai/agents/reviewer.md`).
 - Confirm that only one `project-setup` skill is discoverable.

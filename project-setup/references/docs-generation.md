@@ -28,6 +28,14 @@ treats `@` as text and Claude would expand it eagerly through the `CLAUDE.md` im
 - `{{DB_CHANGE_POLICY}}`: what the project actually does (ORM migrations, manual reviewed DDL,
   mixed), from migration folders, scripts, docs and DDL files. Do not impose migrations on a project
   that applies DDL manually; describe its policy and its review step.
+- `{{GIT_RULE}}`: one of these lines, unchanged: the second when `secrets.history` has a name or detect
+  warned that the check failed or was incomplete, otherwise the first. Decide again on every run.
+
+  > Normal Git is fine for diffs and history; never name a protected path in a Git command.
+
+  > Read diffs and history only via `node .ai/tools/git-safe.mjs` (uncommitted changes: `review-diff --base HEAD`):
+  > the Git history holds protected files, or its check was incomplete.
+
 - `{{VERIFIED_COMMANDS}}`: real scripts with a one-line purpose. Mark destructive or
   production-affecting ones (`migration:run`, deploy scripts) with "ask before running".
 - Navigation: remove the row of every document that does not exist, because `validate.mjs` fails on
@@ -91,9 +99,8 @@ lists each path. Never move the critical rules into nested files only.
 
 ## Shared agents
 
-Copy `reviewer.md` and `docs-sync.md` from `assets/agents/` to `.ai/agents/` byte for byte, without
-reading them. That destination and those of the wrappers are inside the run's `drafts/` folder. Do not edit the canonical text: project rules go to the files below, so an update
-keeps them. For installed agents, follow `references/update-agents.md`.
+Copy them as `SKILL.md`, Phase 1, step 5 says. Do not edit the canonical text: project rules go to the files
+below, so an update keeps them. For installed agents, follow `references/update-agents.md`.
 
 If the host refuses a draft below `.claude/agents/` or the copy of a canonical agent, do not work
 around it. Give the user the exact copy commands; continue, lock held, after they confirm.
@@ -205,7 +212,9 @@ Every item: file:line where possible, what to confirm, never a secret value.
 
 - Living docs MUST cite a file and a symbol, never a line number: it is wrong after the next edit
   above it. `TODO.md` items keep file:line.
-- A generated doc MUST NOT state a count of specs, tests, usages, call sites, modules, endpoints or
-  files unless a named command or check in the project verifies it.
+- A generated doc, `TODO.md` included, MUST NOT state a count of specs, tests, usages, call sites, modules,
+  endpoints or files unless a named project command or check verifies it.
+- A claim about runtime behaviour, in `TODO.md` too (boot failures, required names), MUST
+  name the check that was run or the code that was read. Otherwise write "unverified".
 - A claim that a package is not installed, or was read at a version, MUST put the package name and
   that state on one line.

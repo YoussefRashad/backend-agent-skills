@@ -1831,7 +1831,7 @@ test('should preserve a prepared transaction when VERSION becomes invalid (A6.5)
   success(run('lock', 'release'));
 });
 
-for (const version of ['5.0.0', '4.0.1-alpha.2', 'fixture_unreadable']) {
+for (const version of ['5.0.0', '4.1.1-alpha.2', 'fixture_unreadable']) {
   test(`should refuse before judging drafts when the manifest records ${version} (A6.5)`, t => {
     const f = started(t, { [index]: manifest({}, { skillVersion: version }) });
     const source = f.draft(todo, Buffer.from([255]));
@@ -1846,7 +1846,7 @@ for (const version of ['5.0.0', '4.0.1-alpha.2', 'fixture_unreadable']) {
   });
 }
 
-for (const version of [null, '3.99.0', '4.0.0-rc.11', '4.0.0', '4.0.0+owner']) {
+for (const version of [null, '3.99.0', '4.0.0', '4.1.0-rc.11', '4.1.0', '4.1.0+owner']) {
   test(`should allow review and prepare when the recorded version is ${version ?? 'absent with no manifest'} (A6.5)`, t => {
     const f = started(t, version ? { [index]: manifest({}, { skillVersion: version }) } : {});
     f.draft(todo, 'new\n');

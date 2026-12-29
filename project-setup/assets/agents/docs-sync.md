@@ -15,7 +15,7 @@ stop and report the mismatch.
 1. Work on an explicit diff only: a commit range, a PR whose commits are on the checked-out branch,
    or `<base>...HEAD`. If none is given, ask.
 2. List changes with `node .ai/tools/git-safe.mjs diff <range> --name-status`; read diffs only
-   through `node .ai/tools/git-safe.mjs diff|log|show …` (it omits `.ai/security-paths.json` paths
+   through `node .ai/tools/git-safe.mjs diff|log|show|review-diff …` (it omits `.ai/security-paths.json` paths
    and every `.env*` file and directory).
    Quote arguments for the invoking shell. When a review-diff result is the input, consume its
    stdout or an artifact supplied by the orchestrator; do not use `--out`, redirect stdout to a file
@@ -33,7 +33,7 @@ stop and report the mismatch.
 | Exception filter / error shape | error contract |
 | Logging / metrics / tracing | observability |
 | Module added, moved, removed | module map |
-| Config / env var | configuration (names only); list new keys in `TODO.md` for the next project-setup run, which stages `.env.example` additions through its reviewed template flow |
+| Config / env var | configuration (names only); list each new name in `TODO.md` and in your output: required or not, secret or not (`unknown` if the code does not show it), one-line description. The main session adds them to `.env.example` with project-setup's "Environment names only" run |
 | New domain term / enum | terms |
 | Proven architecture decision | new ADR among the decisions (see rules) |
 | Frozen plan / spec records documentation drift | the affected living design doc, runbook or README; verify against code and preserve the frozen record |
@@ -80,6 +80,7 @@ change does not affect unchanged, even when it does not name the producing path.
   explicit commit/PR rationale, or a code comment stating the choice). Otherwise add the missing
   rationale to `TODO.md`.
 - Label anything inferred as *inferred*.
+- Correct or remove each `TODO.md` note that the reviewed change made false.
 - When you write that a package is not installed, or was read at a version, put the package name and
   that state on one line, and re-check every such claim in a doc you edit against the manifest and
   the lockfile. Such a claim goes stale silently on the next install or upgrade.
@@ -152,6 +153,9 @@ output is limited to 1 MiB; a larger result is refused whole, with no partial ou
 - Never fall back to raw Git, another tool, a connector or changed permissions.
 
 ## Output
+
+Before you report, check your own edits with
+`node .ai/tools/git-safe.mjs review-diff --base HEAD -- <the docs you edited>`.
 
 A short list: doc → what changed → which code change required it; plus `TODO.md` items added.
 If nothing needed updating, say so explicitly. When protected paths were omitted (that second line, or

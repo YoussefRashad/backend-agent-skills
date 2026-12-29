@@ -102,6 +102,97 @@ test('should disable only the exact synced identity when namespaces overlap (R36
   assert.equal(c.installConflicts.claude.length, 2);
 });
 
+const cachedPlugin = 'plugins/cache/market/tools/1.0.0/skills', syncedPlugin = 'plugins/synced/bucket/some-id';
+const pluginProject = t => {
+  const f = project(t);
+  copy(f.repo);
+  copy(path.join(f.claude, cachedPlugin));
+  return f;
+};
+const pluginCopy = j => j.installs.find(x => x.scope === 'plugin');
+for (const [user, shared, own, disabled] of [
+  [false, undefined, undefined, true], [undefined, false, undefined, true], [undefined, undefined, false, true],
+  [true, true, false, true], [false, true, undefined, false], [false, undefined, true, false], [false, null, undefined, false],
+  [true, undefined, undefined, false], [undefined, undefined, undefined, false], ['false', undefined, undefined, false],
+  [0, undefined, undefined, false],
+]) {
+  test(`should disable a plugin copy only for an explicit false when enabledPlugins is ${[user, shared, own].map(String).join('/')} (4.1/plugins)`, t => {
+    const f = pluginProject(t);
+    [path.join(f.claude, 'settings.json'), '.claude/settings.json', local].forEach((file, i) => {
+      const value = [user, shared, own][i];
+      if (value !== undefined) f.write(file, { enabledPlugins: { 'tools@market': value } });
+    });
+    const j = detect(f);
+    assert.equal(pluginCopy(j).disabled, disabled);
+    assert.deepEqual(pluginCopy(j).disabledBy, disabled ? ['enabledPlugins "tools@market": false'] : []);
+    assert.equal(j.installConflicts.claude?.length, disabled ? undefined : 2);
+  });
+}
+
+test('should keep a plugin copy active when its id or a settings layer is unknown (4.1/plugins-unknown)', t => {
+  const f = pluginProject(t);
+  const settings = path.join(f.claude, 'settings.json');
+  for (const id of ['market@tools', 'tools', 'tools@other', 'Tools@market']) {
+    f.write(settings, { enabledPlugins: { [id]: false } });
+    assert.equal(pluginCopy(detect(f)).disabled, false, id);
+  }
+  f.write(settings, { enabledPlugins: { 'tools@market': false } });
+  assert.equal(pluginCopy(detect(f)).disabled, true);
+  for (const file of ['.claude/settings.json', local]) {
+    f.write(file, '{');
+    assert.equal(pluginCopy(detect(f)).disabled, false, file);
+    f.write(file, {});
+  }
+  fs.renameSync(path.join(f.claude, 'plugins/cache'), path.join(f.claude, 'plugins/marketplaces'));
+  assert.equal(pluginCopy(detect(f)).disabled, false);
+});
+
+for (const enabledPlugins of [null, [], 'x', 0]) {
+  test(`should keep a plugin copy active when a higher layer has enabledPlugins ${JSON.stringify(enabledPlugins)} (4.1/plugins-shape)`, t => {
+    const f = pluginProject(t);
+    f.write('.claude/settings.json', { enabledPlugins: { 'tools@market': false } });
+    f.write(local, { enabledPlugins });
+    assert.equal(pluginCopy(detect(f)).disabled, false);
+  });
+}
+
+for (const layer of ['.claude/settings.json', local]) {
+  test(`should keep a plugin copy active when ${layer} holds only null (4.1/plugins-null)`, t => {
+    const f = pluginProject(t);
+    f.write(path.join(f.claude, 'settings.json'), { enabledPlugins: { 'tools@market': false } });
+    assert.equal(pluginCopy(detect(f)).disabled, true);
+    f.write(layer, 'null');
+    assert.equal(pluginCopy(detect(f)).disabled, false);
+  });
+}
+
+for (const off of ['aa@market', 'zz@market']) {
+  test(`should keep a linked plugin copy active when only ${off} is off (4.1/plugins-linked)`, t => {
+    const f = project(t);
+    copy(f.repo);
+    const real = path.dirname(copy(f.tmp));
+    for (const name of ['aa', 'zz']) linkDir(real, path.join(f.claude, 'plugins/cache/market', name, '1/skills/project-setup'));
+    f.write(local, { enabledPlugins: { [off]: false } });
+    const j = detect(f);
+    assert.equal(j.installs.filter(x => x.scope === 'plugin').length, 1);
+    assert.equal(j.installConflicts.claude?.length, 2);
+    f.write(local, { enabledPlugins: { 'aa@market': false, 'zz@market': false } });
+    assert.deepEqual(detect(f).installConflicts, {});
+  });
+}
+
+test('should match a plugin synced from claude.ai by the name in its plugin.json (4.1/plugins-synced)', t => {
+  const f = project(t);
+  copy(f.repo);
+  copy(path.join(f.claude, syncedPlugin, 'skills'));
+  f.write(path.join(f.claude, 'settings.json'), { enabledPlugins: { 'tools@synced': false } });
+  assert.equal(pluginCopy(detect(f)).disabled, false);
+  put(path.join(f.claude, syncedPlugin, '.claude-plugin/plugin.json'), { name: 'tools' });
+  const j = detect(f);
+  assert.equal(pluginCopy(j).disabled, true);
+  assert.deepEqual(j.installConflicts, {});
+});
+
 test('should deduplicate linked skills when cycles and dangling links coexist (R37)', t => {
   const f = project(t);
   const real = path.dirname(copy(f.tmp));
@@ -671,8 +762,8 @@ test('should return null on either side when a version is malformed (A6.5)', () 
   }
 });
 
-for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.0.0+build', 'current'],
-  ['4.0.0-rc.1', 'current'], ['4.0.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
+for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.1.0', 'current'], ['4.1.0+build', 'current'],
+  ['4.1.0-rc.1', 'current'], ['4.1.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
   test(`should report ${status} when the manifest records ${version} (A6.5)`, t => {
     const invalid = version === 'fixture_unreadable';
     const allow = ['Bash(npm test)'];

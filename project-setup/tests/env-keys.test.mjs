@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { main, mergeTemplateText, parseEnvArgs } from '../scripts/env-keys.mjs';
-import { asset, fixture, forbidReads, json, linkDir, linkFile, put, sha, success, rewritePlan } from './helpers/fixture.mjs';
+import { classifyEnvTemplate } from '../scripts/lib.mjs';
+import { asset, fixture, forbidReads, json, linkDir, linkFile, manifest, put, sha, success, rewritePlan } from './helpers/fixture.mjs';
 
 const template = '.env.example', policy = '.ai/security-paths.json';
 const inspect = ['keys', '--template', 'auto'];
@@ -29,7 +30,7 @@ function report(r, code) {
 function call(f, args, error) {
   const r = main(args, { projectRoot: f.root, cwd: f.root });
   const code = !error ? 0 : /_(USAGE|RUN_ID|TEMPLATE_INPUT)$/.test(error) ? 1 :
-    /_(PROTECTED|JSON|SCHEMA|POLICY|MARKERS)$/.test(error) ? 3 : 2;
+    /_(PROTECTED|JSON|SCHEMA|POLICY|MARKERS|QUOTE)$/.test(error) ? 3 : 2;
   const data = report(r, code);
   assert.equal(data.code, error);
   return data;
@@ -716,3 +717,75 @@ test('should bind what merge read when the installed file changes during staging
   binding(f);
   stale(f.prepare());
 });
+
+for (const [kind, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
+  test(`should never report a line inside a quoted value as a name with ${kind} (4.1/quoted)`, t => {
+    const lines = ['PORT=', 'PRIVATE_KEY="-----BEGIN FIXTURE-----', 'fixture_valueA=', 'injected=', '-----END FIXTURE-----" # note',
+      "PLAIN='one", "fixture_marker=two'", 'TICK=`a', 'fixture_marker=`', 'dashed-name="x', 'fixture_marker=" ',
+      'YAML: "x', 'fixture_marker="', 'export ESCAPED="a \\"', 'fixture_marker=\\"', '"', 'EMPTY="', '"',
+      'PATH1="C:\\dir\\"', "LOOSE='don't'", 'JOINED="a" "b"', 'NOTE=it\'s "fine', '# OLD="x', 'LAST=', '',
+      'NEXT=', '', "'below", "fixture_marker='", 'BARE=', 'plain: x', 'SPLIT="a\u2028b"'];
+    const f = envProject(t, { [template]: lines.join(eol) });
+    const expected = [entry('PORT', 1, 'empty'), entry('PRIVATE_KEY', 2, 'possible-real-secret'),
+      entry('PLAIN', 6, 'non-placeholder'), entry('TICK', 8, 'non-placeholder'), entry('YAML', 12, 'non-placeholder'), entry('ESCAPED', 14, 'non-placeholder'),
+      entry('EMPTY', 17, 'empty'), entry('PATH1', 19, 'non-placeholder'), entry('LOOSE', 20, 'non-placeholder'),
+      entry('JOINED', 21, 'non-placeholder'), entry('NOTE', 22, 'non-placeholder'), entry('LAST', 24, 'empty'),
+      entry('NEXT', 26, 'non-placeholder'), entry('BARE', 30, 'empty'), entry('plain', 31, 'non-placeholder'),
+      entry('SPLIT', 32, 'non-placeholder')];
+    assert.deepEqual(call(f, inspect).keys, expected);
+  });
+}
+
+test('should add no second assignment for a name written with a colon (4.1/colon)', () => {
+  for (const text of ['NEW: x\n', 'NEW: "first\nlast"\n', 'export NEW:\n"x"\n'])
+    assert.deepEqual(mergeTemplateText(text, names), { text, added: [] });
+  assert.deepEqual(mergeTemplateText('NEW:x\n', names).added, ['NEW']);
+});
+
+test('should see an assignment after a Unicode line separator (4.1/separator)', () => {
+  for (const eol of ['\u2028', '\u2029'])
+    assert.deepEqual(classifyEnvTemplate(`# note${eol}A="first\nfixture_tail=\nlast"\nNEXT=`).map(x => x.name), ['A', 'NEXT']);
+});
+
+test('should refuse a Unicode line separator in a description or group (4.1/separator-input)', () => {
+  for (const field of ['description', 'group']) for (const eol of ['\u2028', '\u2029'])
+    assert.throws(() => mergeTemplateText('A=\n', [{ name: 'NEW', [field]: `x${eol}PORT=1` }]), { code: 'ENV_KEYS_SCHEMA' });
+});
+
+test('should refuse a merge that would write inside a quoted value (4.1/block-in-value)', () => {
+  const text = `# project-setup:begin id=env-example\nA="first\n# project-setup:end id=env-example\nlast"\n`;
+  assert.throws(() => mergeTemplateText(text, names), { code: 'ENV_MARKERS' });
+});
+
+test('should refuse a template when a quoted value never closes (4.1/quote-end)', t => {
+  for (const text of ['A=\n"fixture_value\ninjected=\n', 'A="fixture_value\ninjected=\n', "x-y='fixture_value\ninjected=\n", 'A="say \\"fixture_value\ninjected=\n',
+    'A="fixture_value\ninjected=\nB="x"\n']) {
+    const f = fixture(t, { ...files, [template]: text });
+    f.begin();
+    assert.equal(call(f, inspect, 'ENV_TEMPLATE_QUOTE').line, 1);
+    call(f, merge(), 'ENV_TEMPLATE_QUOTE');
+    assert.equal(fs.existsSync(vault(f)), false);
+    assert.equal(f.get(template), text);
+  }
+});
+
+for (const withTodo of [false, true]) {
+  test(`should apply an environment-names run that stages ${withTodo ? 'the template and TODO.md' : 'only the template'} (4.1/names-run)`, t => {
+    const merged = { ownership: 'merged' };
+    const f = fixture(t, { ...files, [template]: 'PORT=\n', 'TODO.md': '- NEW\n',
+      '.ai/manifest.json': manifest({ [template]: merged, 'TODO.md': merged }, { mode: 'update' }) });
+    f.begin();
+    assert.deepEqual(call(f, merge()).added, ['NEW']);
+    if (withTodo) f.draft('TODO.md', 'none\n');
+    const args = ['--mode', 'update', '--agents', 'claude,codex'];
+    const { planSha256, ops } = success(f.prepare(args));
+    const targets = [template, ...(withTodo ? ['TODO.md'] : [])];
+    assert.deepEqual(ops.map(o => o.target), targets);
+    assert.equal(success(f.diff()).planSha256, planSha256);
+    assert.deepEqual(success(f.commit(planSha256)).written.map(w => w.target), [...targets, '.ai/manifest.json']);
+    assert.equal(f.get(template), 'PORT=\n\n' + block);
+    assert.equal(f.get('TODO.md'), withTodo ? 'none\n' : '- NEW\n');
+    success(f.script('validate'));
+    success(f.script('lock', ['release', '--run-id', f.id]));
+  });
+}

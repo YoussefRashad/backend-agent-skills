@@ -60,6 +60,7 @@ const ERRORS = Object.freeze({
   ENV_RUN_MISSING: [2, 'run not initialised; run apply.mjs init first'],
   ENV_VAULT_PATH: [2, 'template staging path is unsafe'],
   ENV_VAULT_IO: [2, 'cannot stage the permitted template'],
+  ENV_TEMPLATE_QUOTE: [3, 'template has a quoted value without a clear end; content not shown. The owner closes the quote, then run this again'],
   ENV_MARKERS: [3, 'template has invalid managed block markers'],
   ENV_INTERNAL: [2, 'template operation failed; content not shown'],
 });
@@ -119,7 +120,7 @@ export function parseEnvArgs(argv) {
 // ------------------------------------------------------------ the merge ----
 const KEY_FIELDS = new Set(['name', 'required', 'secret', 'description', 'group']);
 const KEY_NAME = /^[A-Za-z_][A-Za-z0-9_.]*$/;
-const BAD_TEXT = /[\r\n\u0000]/;
+const BAD_TEXT = /[\r\n\u2028\u2029\u0000]/; // every line end that the classifier knows, and NUL
 
 // The key list is an array of plain objects with exactly the documented fields. A malformed row rejects
 // the whole list; nothing is silently discarded. Returns normalized copies (defaults applied).
@@ -149,7 +150,7 @@ function readKeyList(value) {
  * Adds the requested names that the template lacks, as empty assignments in the managed env-example block. Returns
  * fresh { text, added }. Pure: no filesystem, process or environment access, inputs never mutated.
  *
- * Validation order: text type (the shared classifier's ENV_TEMPLATE_TEXT), key-list schema
+ * Validation order: the shared classifier (ENV_TEMPLATE_TEXT, ENV_TEMPLATE_QUOTE), key-list schema
  * (ENV_KEYS_SCHEMA), block markers (ENV_MARKERS, even when nothing would be added), then the missing names. Existing
  * assignments keep their values, inside and outside the block; a secret name gets NAME= like every other, never a
  * generated value. With nothing to add, the original text is returned exactly. Otherwise the existing block helper
@@ -186,7 +187,11 @@ export function mergeTemplateText(text, wanted) {
   const prior = parsed.blocks.find((b) => b.id === BLOCK_ID);
   const kept = prior ? prior.inner.replace(/\n+$/, '') : '';
   const inner = kept === '' ? body.join('\n') : `${kept}\n${body.join('\n')}`;
-  return { text: upsertBlock(text, BLOCK_ID, inner, 'hash'), added: missing.map((row) => row.name) };
+  const merged = upsertBlock(text, BLOCK_ID, inner, 'hash');
+  // A quoted value can run across the end marker: then the new lines would be part of that value.
+  const after = new Set(classifyEnvTemplate(merged).map((e) => e.name));
+  if (missing.some((row) => !after.has(row.name))) throw envError('ENV_MARKERS');
+  return { text: merged, added: missing.map((row) => row.name) };
 }
 
 // ------------------------------------------------------------- main() ----
@@ -195,7 +200,10 @@ const failure = (code) => result(ERRORS[code][0], { ok: false, code, error: ERRO
 // A thrown error as a result: the reserved-id envelope is preserved exactly; a known code drops its message prefix.
 function fromError(e) {
   if (e instanceof Error && e.code === 'RUN_ID_RESERVED') return result(1, { ok: false, error: e.message });
-  if (e instanceof Error && typeof e.code === 'string' && hasOwn(ERRORS, e.code)) return failure(e.code);
+  if (e instanceof Error && typeof e.code === 'string' && hasOwn(ERRORS, e.code)) {
+    if (e.line) return result(ERRORS[e.code][0], { ok: false, code: e.code, error: ERRORS[e.code][1], line: e.line });
+    return failure(e.code);
+  }
   return failure('ENV_INTERNAL');
 }
 
@@ -307,7 +315,8 @@ function run(argv, options) {
   if (args.command === 'keys') {
     const text = readText(abs);
     if (text === null) return failure('ENV_TEMPLATE_IO');
-    const entries = classifyEnvTemplate(text);
+    let entries;
+    try { entries = classifyEnvTemplate(text); } catch (e) { return fromError(e); }
     const s = valueSummary(entries);
     return result(0, { ok: true, file: TEMPLATE, exists: true, keys: entries, possibleRealSecrets: s.secrets, containsValues: s.containsValues, manualSteps: s.manualSteps });
   }

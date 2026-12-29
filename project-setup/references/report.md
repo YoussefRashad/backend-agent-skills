@@ -40,6 +40,8 @@ Setup does not verify at run time that secret reads are isolated.
   top-level key before the first table; not on the non-admin Windows sandbox, where Codex 0.160.1
   refused to start
 - verification steps for the tool not run in this session
+- if Prettier formats this project: add to `.prettierignore` `AGENTS.md`, `CLAUDE.md`, `.ai/agents/`, `.ai/tools/`,
+  `.ai/manifest.json`, `.ai/security-paths.json` and `.claude/agents/`; a reformat reads as drift
 - extra project-setup copies, deleting .claudeignore, rotating any secret found in history
 - `ai.retiredTools`: once no rollback is wanted, remove the hook in .claude/settings.json, then the files
 

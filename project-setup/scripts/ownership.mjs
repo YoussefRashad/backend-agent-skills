@@ -160,7 +160,7 @@ function recordIssues(file, record) {
   return out;
 }
 
-const UNSUPPORTED_SCHEMA = 'manifest schema 2 is not supported by project-setup 4.0.0: upgrade this repository with project-setup 3.2.0 first, then run 4.0.0';
+const UNSUPPORTED_SCHEMA = 'manifest schema 2 is not supported since project-setup 4.0.0: upgrade this repository with project-setup 3.2.0 first, then run this version';
 
 /**
  * Validates a schema-3 manifest and returns a detached copy. The schema is checked before any other

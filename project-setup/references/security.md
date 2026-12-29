@@ -80,12 +80,8 @@ node .ai/tools/git-safe.mjs review-diff --base <ref> [--head <ref>] [--out <file
 - Output, header included, is limited to 1 MiB and refused whole above it. A refused result, an
   empty or partial artifact or a narrowed subset is not a completed review: after narrowing, record
   the reviewed subset and the scope still unreviewed.
-- Reviewers read stdout or an artifact the orchestrator supplies. They never use `--out` or redirect
-  output to a file. The orchestrator may use `--out`, never shell redirection, with a new file directly
+- The orchestrator, never a reviewer, may use `--out`, never shell redirection, with a new file directly
   under `.ai/.run/review/`, for example `20261019T123456789Z.diff`. If the name exists, stop; do not retry.
-
-Never send repository content to an external review service, connector or remote tool. Pushing to
-the project's own Git remote when the user asks is not covered.
 
 ## 3. Load verification
 
