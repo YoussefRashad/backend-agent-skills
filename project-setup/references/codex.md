@@ -11,13 +11,12 @@ from `detect.mjs` and verify at runtime.
   `validate.mjs` fails above 32 KiB and warns above 150 lines.
 - Skills load from `.agents/skills` (working directory up to the repository root) and from user and
   admin locations. The installer's default is `~/.agents/skills`; pass `--codex-dir` if your build
-  uses another. Never let two copies with the same name be discoverable.
+  uses another.
 - Never copy `CODEX_HOME`: that duplicates credentials.
 
 ## Custom agents (`.codex/agents/*.toml`)
 
-- Required keys: `name`, `description`, `developer_instructions`. Other config keys act as a config
-  layer for that agent.
+- Required keys: `name`, `description`, `developer_instructions`.
 - Wrapper names are `reviewer` and `docs_sync` (files `reviewer.toml`, `docs_sync.toml`). Do not
   reuse the built-in names `default`, `worker` or `explorer`.
 - Codex spawns a custom agent only when asked ("spawn the reviewer agent to review <range>"). Judge

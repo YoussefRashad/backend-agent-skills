@@ -31,6 +31,19 @@ function metadataError(code, detail) {
   e.code = code;
   return e;
 }
+/** An environment file or anything below such a directory. No confirmation is ever recorded for one. */
+export const isEnvironmentPath = (p) => /(?:^|\/)\.env[^/]*(?:\/|$)/i.test(p);
+
+/** What is wrong with a confirmedPaths value ({ path: [Git blob id, ...] }), or null. */
+export function confirmedPathsIssue(value) {
+  if (!isObj(value)) return 'confirmedPaths must be an object';
+  for (const [p, ids] of Object.entries(value)) {
+    try { validateRepoPath(p); } catch { return 'confirmedPaths has an invalid path'; }
+    if (isEnvironmentPath(p)) return `confirmedPaths must not name an environment file: ${p}`;
+    if (!Array.isArray(ids) || !ids.length || !ids.every((id) => typeof id === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))) return `confirmedPaths must list Git object ids: ${p}`;
+  }
+  return null;
+}
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const copy = (v) => JSON.parse(JSON.stringify(v));
@@ -184,6 +197,7 @@ export function readManifest(value) {
   if (!isObj(value.files)) issues.push('files must be an object');
   else for (const file of Object.keys(value.files).sort()) issues.push(...recordIssues(file, value.files[file]));
   if (own(value, 'codexSnippetSha256') && (typeof value.codexSnippetSha256 !== 'string' || !HEX64.test(value.codexSnippetSha256))) issues.push('codexSnippetSha256 must be a sha256 hex');
+  if (own(value, 'confirmedPaths') && confirmedPathsIssue(value.confirmedPaths)) issues.push(confirmedPathsIssue(value.confirmedPaths));
   if (issues.length) throw invalid(issues);
   const manifest = copy(value);
   for (const file of RETIRED_TOOLS) delete manifest.files[file];

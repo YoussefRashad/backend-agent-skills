@@ -16,6 +16,7 @@ import { parseToml } from './toml.mjs';
 import { readManifest } from './ownership.mjs';
 import { inspectSecurityState } from './migrate-security-paths.mjs';
 import { inspectAllows } from './classify-allows.mjs';
+import { allConfirmed, hiddenEdits, historyBlobs, indexBlobs } from './confirm-paths.mjs';
 
 const args = parseArgs(process.argv.slice(2));
 const root = args.root ? path.resolve(args.root) : repoRoot();
@@ -222,7 +223,7 @@ const isReservedRun = (name) => {
     return e instanceof Error && Object.prototype.hasOwnProperty.call(e, 'code') && e.code === 'RUN_ID_RESERVED';
   }
 };
-const runs = listDir('.ai/.run').filter((name) => !isReservedRun(name));
+const runs = listDir('.ai/.run').filter((name) => name !== '.gitignore' && !isReservedRun(name));
 const v1Docs = ['.ai/context', '.ai/decisions'].filter(exists);
 const v1ProvenanceInAi = visible
   .filter((p) => p.startsWith('.ai/') && p.endsWith('.md'))
@@ -234,7 +235,7 @@ const v1ProvenanceInAi = visible
 const envTemplates = visible.filter((p) => p === '.env.example');
 // Without a usable policy nobody knows which names are protected: the lists stay empty and one warning says so.
 const secretNames = (list) => (policyFailure ? [] : [...new Set(list)].filter(isProtected));
-const trackedSecretPaths = secretNames(tracked).filter((p) => p !== '.env.example');
+const protectedTracked = secretNames(tracked).filter((p) => p !== '.env.example');
 // Names in installed dependencies belong to no one here: they are left out, tracked ones never.
 const presentSecretPaths = secretNames([...untracked, ...ignored]).filter((p) => !p.startsWith('.ai/.run/') && !/(?:^|\/)node_modules\//.test(p));
 /** Every protected name that a commit of a local ref added, and why that list may be incomplete. Reads names only. */
@@ -254,6 +255,22 @@ function secretHistory() {
   };
 }
 const history = secretHistory();
+/**
+ * Protected paths whose exact contents the owner confirmed as no secret (confirm-paths.mjs), by Git object id. A path leaves
+ * the question only while its committed content is recorded and the working copy has no edit, hidden ones included, and the
+ * history list only when every version is here and recorded. A failed listing confirms nothing.
+ */
+function confirmedNames() {
+  const record = manifestValue?.confirmedPaths ?? {};
+  if (!Object.keys(record).length) return { tracked: [], history: [] };
+  const known = (names, blobs) => { try { return allConfirmed(blobs(root, names.filter((p) => Object.hasOwn(record, p))), record); } catch (e) { if (!e || e.code !== 'GIT_LISTING') throw e; return []; } };
+  const dirty = new Set(listing(() => gitDirtyPaths(root)));
+  const unchanged = (r, names) => { const hidden = hiddenEdits(r, names); return new Map([...indexBlobs(r, names)].filter(([p]) => !dirty.has(p) && !hidden.includes(p))); };
+  return { tracked: known(protectedTracked, unchanged), history: history.issue ? [] : known(history.names, historyBlobs) };
+}
+const confirmed = confirmedNames();
+const trackedSecretPaths = protectedTracked.filter((p) => !confirmed.tracked.includes(p));
+const secretHistoryNames = history.names.filter((p) => !confirmed.history.includes(p));
 const riskGlobs = (p) => (p && p.contentRisk && Array.isArray(p.contentRisk.globs) ? p.contentRisk.globs.filter((g) => typeof g === 'string') : []);
 const contentRiskGlobs = policyFailure ? [] : [...new Set([...riskGlobs(spec), ...riskGlobs(projectPolicy)])];
 const contentRiskFiles = visible.filter((p) => matchesAny(p, contentRiskGlobs));
@@ -554,8 +571,8 @@ if (mode === 'unsupported') warnings.push(...manifest.errors);
 if (mode === 'invalid') warnings.push(`invalid .ai/manifest.json; repair or restore it before setup${manifestPathError ? ` (${manifestPathError})` : ''}`);
 if (manifestValue && compareVersions(ownVersion, ownVersion) === null) warnings.push('the VERSION of this skill is unreadable, so it was not compared with the version in .ai/manifest.json');
 if (claude.claudeignore) warnings.push('.claudeignore exists but Claude Code ignores it; its entries must become Read deny rules');
-if (trackedSecretPaths.length) warnings.push('secret-pattern files other than the root .env.example are TRACKED in git; ' + 'stop at the Phase 0 summary and ask the user to decide for each path, on every run that writes because its content can have changed: a secret, or unsure: remove it from git and rotate it first; confirmed to hold no secret: setup may continue, and the path is a reported gap');
-if (history.names.length) warnings.push('the Git history holds the protected files listed in secrets.history; record the names in TODO.md and advise the user to rotate any secret in them; setup may continue');
+if (trackedSecretPaths.length) warnings.push('secret-pattern files other than the root .env.example are TRACKED in git; ' + 'stop at the Phase 0 summary and ask the user to decide for each path, on every run that writes because its content can have changed: a secret, or unsure: remove it from git and rotate it first; confirmed to hold no secret: setup may continue, the path is a reported gap, and confirm-paths.mjs records it');
+if (secretHistoryNames.length) warnings.push('the Git history holds the protected files listed in secrets.history; record the names in TODO.md and advise the user to rotate any secret in them; the check reads names only; setup may continue');
 if (history.issue) warnings.push(`${history.issue}; record it in TODO.md`);
 if (envTemplates.length) warnings.push('root environment template is present; inspect it only via ' + 'node <SKILL_DIR>/scripts/env-keys.mjs keys --template auto; ' + 'agents must not open it directly');
 if (lockHeld) warnings.push('.ai/.setup.lock exists; another run may be in progress or crashed (see lock.mjs status)');
@@ -614,7 +631,7 @@ ok({
   codex: { ...codex, userConfig: cuf },
   ai: { manifest, lockHeld, runs, v1Docs, retiredTools: RETIRED_TOOLS.filter(exists), securityPolicy: securityPolicyRows() },
   project: { package: pkg, lockfiles, sourceFileCount, docsDir: exists('docs'), readme: exists('README.md'), todo: exists('TODO.md') },
-  secrets: { trackedSecretPaths, envTemplates, presentSecretPaths, history: history.names, contentRiskFiles },
+  secrets: { trackedSecretPaths, envTemplates, presentSecretPaths, history: secretHistoryNames, confirmed, contentRiskFiles },
   installs,
   installConflicts,
   installerBackups,

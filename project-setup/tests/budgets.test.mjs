@@ -148,7 +148,7 @@ test('should fill the Git rule of AGENTS.md from two fixed sentences (4.1/git-ru
   assert.deepEqual(rules.map(p => p.replace(/^ *> /gm, '').replaceAll('\n', ' ')), [
     'Normal Git is fine for diffs and history; never name a protected path in a Git command.',
     'Read diffs and history only via `node .ai/tools/git-safe.mjs` (uncommitted changes: `review-diff --base HEAD`): '
-      + 'the Git history holds protected files, or its check was incomplete.',
+      + 'the Git history holds files protected by name, or its check was incomplete.',
   ]);
 });
 

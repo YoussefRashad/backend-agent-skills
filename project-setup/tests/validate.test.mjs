@@ -655,7 +655,7 @@ for (const others of [[], ['.env.sample', '.env.template', 'nested/.env.example'
 }
 
 test('should omit review artifacts without opening them when listing runs (V2/C10/run-inventory)', t => {
-  const f = fixture(t, { '.ai/.run/run-0001/plan.json': {}, '.ai/.run/review/sentinel': 'fixture_marker' });
+  const f = fixture(t, { '.ai/.run/run-0001/plan.json': {}, '.ai/.run/.gitignore': '*', '.ai/.run/review/sentinel': 'fixture_marker' });
   const j = success(f.script('detect', [], { preload: forbidReads(f, ['.ai/.run/review']) }));
   assert.deepEqual(j.ai.runs, ['run-0001']);
   assert.doesNotMatch(json(j), /fixture_marker/);
@@ -681,6 +681,7 @@ const guarded = [
     assert.deepEqual(r.json.keys, []);
   }],
   ['scripts/merge-claude-settings', [], 1, r => assert.match(r.json.error, /^invalid run id/)],
+  ['scripts/confirm-paths', [], 1, r => assert.match(r.json.error, /^invalid run id/)],
   ['scripts/render-permissions', ['pathspec'], 0, r => assert.deepEqual(r.stdout.trim().split('\n'),
     shipped.patterns.map(x => ':(exclude,glob,icase)' + x.glob))],
   ['scripts/validate', ['--bogus'], 2, r => assert.equal(r.json.code, 'VALIDATE_USAGE')],

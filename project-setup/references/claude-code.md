@@ -1,7 +1,6 @@
 # Claude Code specifics
 
-Behaviour depends on the version. Record the version from `detect.mjs` in the report, and verify at
-runtime rather than trusting this file.
+Record the version from `detect.mjs` in the report, and verify at runtime.
 
 You MUST commit the installed setup before starting worktree sessions, so each new worktree contains
 its own root instructions and settings.
@@ -12,12 +11,11 @@ its own root instructions and settings.
   `.claude/CLAUDE.md` or `CLAUDE.local.md` exists in the working directory or above. Keep the
   `@AGENTS.md` import: it never causes a double load, and it covers sessions that cannot read
   `AGENTS.md` directly.
-- Setup keeps an existing `CLAUDE.md` symlink to `AGENTS.md` but creates none.
 - `@path` imports expand at launch, relative to the importing file, up to four hops. They do not
   reduce context cost. An import that resolves outside the start directory may not expand (observed
   headless), so a parent import such as `@../AGENTS.md` does not restore the root rules.
 - A nested `CLAUDE.md` loads when Claude works with a file in its directory. A nested `AGENTS.md` is
-  ignored while a root `CLAUDE.md` exists, hence the pair rule.
+  ignored while a root `CLAUDE.md` exists.
 
 ## Permission semantics that shape the merge
 
@@ -49,8 +47,7 @@ its own root instructions and settings.
 
 A shared allow lets Claude run repository code without a prompt for the whole team. Detect
 classifies every shared rule in `claude.allows`: package runners, interpreters and local executables
-warn; a broad shell allow fails when managed and warns when user-owned. No finding is not a safety
-certification: the classifier is lexical, not a sandbox.
+warn; a broad shell allow fails when managed and warns when user-owned. No finding proves nothing: the classifier is lexical.
 
 Project-setup MUST NOT add or remove a shared allow, also one that an older version recorded: the owner removes an
 unwanted one by hand. A settings draft that changes an allow or adds a `!` deny always needs

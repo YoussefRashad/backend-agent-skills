@@ -3,7 +3,7 @@ name: project-setup
 description: Set up, migrate, or update shared AI-agent scaffolding for a backend repository so Claude Code and Codex work from the same rules - AGENTS.md as the shared source of truth, CLAUDE.md importing it, shared reviewer and docs-sync agents with thin per-tool wrappers, secret-path protection for both tools, and project docs generated from the actual code. Use this whenever the user wants to set up, install, initialize, re-run, upgrade, or migrate project setup, AGENTS.md, CLAUDE.md, agent docs, or reviewer/docs-sync agents in a repo, including repos with hand-written files and new or empty repos. Treats the codebase as sensitive (fintech-grade), never reads secrets, enforces plan-and-confirm gates, and changes documentation and agent configuration only.
 ---
 
-# project-setup 4.2.0
+# project-setup 4.3.0
 
 Read this file fully, a reference only when a step says so.
 
@@ -11,8 +11,8 @@ In Claude Code you MUST start at the target repository root. Compare the session
 directory (from the environment context) with that root. If it is clearly
 below the root, you MUST stop before any further read, Git command or write and ask for a
 restart from the root: the deny rules and shared rules may be absent, and changing directory
-does not load them. In another repository, say that the target's deny rules and shared rules are not
-loaded, and go on only if the user accepts that. An unknown start is no reason to refuse and no proof that the controls are active.
+does not load them. In another repository, first say that the target's deny rules and shared rules are not
+loaded, and read nothing there until the user accepts that; an agent without the user returns the question. An unknown start is no reason to refuse and no proof that the controls are active.
 
 ## Non-negotiable rules
 
@@ -77,13 +77,13 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
 2. Run `detect.mjs` and act on every warning first. Without a Git repository, have the user run
    `git init`. A held lock (`references/state-and-apply.md`, "Lock and concurrency") stops the run. So do two
    `project-setup` copies that the same tool can discover (`installConflicts`;
-   `references/claude-code.md`, "Two active copies"). Tracked protected paths, except the root `.env.example`: open none; put all of them
-   as one question in the summary of step 10 (`references/security.md`, section 1). Names in
+   `references/claude-code.md`, "Two active copies"). Open no protected path; put all of `secrets.trackedSecretPaths`
+   as one question in the summary of step 10, and record a confirmation (`references/security.md`, section 1). Names in
    `secrets.history` do not stop setup.
    A run that skips that summary asks before its first approval, or lists them in its report if it writes nothing.
 3. Classify the mode with `references/modes.md`. `unsupported`: stop and follow
    detect's message. `invalid`: stop; repair or restore it.
-   - If `AGENTS.md` allows normal Git but detect's history result does not: full run only.
+   - The Git rule in `AGENTS.md` does not fit detect's history result: full run only.
    - Only new environment names: follow "Environment names only" there instead.
    - Mode `update` and the recorded version is this one: run `validate.mjs`. If it gives no `fail` and no `drift` or
      `policy-managed` warning, **stop**, unless the user asked for a full run. Report that the
@@ -96,7 +96,7 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
 5. Read only: the manifest (`package.json` or equivalent), the lockfile name, `tsconfig.json`,
    `docker-compose.yml` (structure only), the `src/` listing and the framework entrypoint.
 6. During setup never read a diff, history or committed content with raw Git, names-only forms
-   included; only detect's own history check does. Before the installed reader exists, read none and use only
+   included; only detect and `confirm-paths.mjs` do. Before the installed reader exists, read none and use only
    `git --no-optional-locks status --short` and `git ls-files`; afterwards use
    `node .ai/tools/git-safe.mjs`, but only if the installed policy covers both `**/.env*` and
    `**/.env*/**`, whatever version the manifest names; otherwise read no history. If another shipped
@@ -127,7 +127,7 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
 - Claude Code <version|not found> · Codex <version|not found> · OS/shell
 - Codex user config: legacy sandbox vs profiles · Claude instruction-files mode
 ## Security findings (names only)
-- tracked protected paths: secret or not, for each, with any earlier confirmation
+- `secrets.trackedSecretPaths`: secret or not, for each, and in every version; any earlier confirmation
 - protected paths, present and in the Git history, or that this check was incomplete
 - recorded protections that are absent (`policy-managed` warnings)
 ## Assumptions / Unknowns
@@ -164,7 +164,7 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
    node <SKILL_DIR>/scripts/env-keys.mjs merge --template auto --keys <file> --run-id <id>
    ```
 
-   `<file>` is `.ai/.run/<id>/keys.json`, a JSON array of `{ name, required, secret, commentedOut, description, group }`.
+   `<file>` is `.ai/.run/<id>/keys.json`, a JSON array of the new names, `{ name, required, secret, commentedOut, description, group }`.
    Ask about unknown required or secret flags. If either stays unknown, omit the row
    and log it in `TODO.md`. An omitted `secret` means non-secret. Set `commentedOut: true` when the config code
    rejects or misreads an empty value: the line becomes `# NAME=`. A name already commented out stays so. Tell the user to
@@ -176,12 +176,12 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
 1. Put every known finding and unproven control in the `TODO.md` draft now: a run writes only once.
    `possible-real-secret` names go under Security Concerns; each unproven control under Unverified
    Controls with exact verification steps (`references/security.md`, "Capability report"). The names in
-   `secrets.history`, or that the check was incomplete, go under Security Concerns with the advice to rotate
+   `secrets.history`, corrected as for the Git rule, or that the check was incomplete, go under Security Concerns with the advice to rotate
    the secrets. If `TODO.md` cannot be written, propose that entry below the managed blocks of `AGENTS.md`; if
    that is declined too, report an incomplete update.
 2. **Restart rule.** If a drafted target or a bound input changed after you drafted, the draft would undo
    that edit. For every kind of file, also after exit 4: release the lock, take a fresh run id, acquire,
-   `init`, and draft again with the decisions the change affects. Restart too when a template merge
+   `init`, repeat the `confirm-paths.mjs` calls and draft again with the decisions the change affects. Restart too when a template merge
    adds nothing but an older staged copy exists. Delete no file by hand.
 3. Show `apply.mjs diff --project . --run-id <id>` with the merge and env-keys
    reports. This preview approves nothing. Name every `env` key that a settings diff adds, removes or

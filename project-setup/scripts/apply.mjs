@@ -8,7 +8,7 @@
 //   ownership.json             optional { "<repo-rel>": "full" | "blocks" | "keys" | "merged" }
 //   managed-keys.json          optional { "<repo-rel>": <managed metadata> } (written by merge-claude-settings.mjs)
 //   omissions.json             optional { "<repo-rel>": <approved omissions> }
-//   manifest-metadata.json     optional { "codexSnippetSha256": "<sha256>" }
+//   manifest-metadata.json     optional { "codexSnippetSha256": "<sha256>", "confirmedPaths": { "<repo-rel>": ["<blob id>"] } }
 //   transaction-inputs.json    optional [ "<repo-rel>", ... ]  unchanged files the change depends on
 //   env-template.json          hashes of the merged and the staged template (written by env-keys.mjs merge)
 //   plan.json                  produced by `prepare`; its SHA-256 is what the user approves
@@ -44,11 +44,11 @@ import path from 'node:path';
 import {
   parseArgs, repoRoot, setFilesystemRoot, git, safeResolve, loadSecretSpec, isSecretPath, matchesAny,
   WRITE_ALLOWLIST, WRITE_DENYLIST, normalizeText, normalizedHash, rawFileHash, sha256, detectEol,
-  skillVersion, SHIPPED, VERSION_UNREADABLE, hostId, toPosix, ok, fail, validateRunId, secureDir, ENV_TEMPLATE_RE, classifyEnvTemplate, envValueLines, templateLines,
+  skillVersion, SHIPPED, VERSION_UNREADABLE, hostId, toPosix, ok, fail, validateRunId, secureDir, ENV_TEMPLATE_RE, classifyEnvTemplate, envValueLines, templateLines, commentedEnvNames,
   writeInRepo, readInRepo, assertNotLink, SKILL_DIR, gitDirtyPaths, TEMPLATE_RECORD, compareVersions, policyMissing, POLICY_MISSING, recordedVersionIssue, RETIRED_TOOLS,
 } from './lib.mjs';
 import { blockHashes, outsideContent } from './blocks.mjs';
-import { readManagedMetadata, readManifest, readOmissions } from './ownership.mjs';
+import { confirmedPathsIssue, readManagedMetadata, readManifest, readOmissions } from './ownership.mjs';
 import { matchesPolicyPath, parseSecurityPolicy, validateRepoPath } from '../assets/tools/security-policy.mjs';
 import { isNegation, securityUpdate } from './merge-claude-settings.mjs';
 import { addShippedEntries, keysRecord, readRuntimeUnits } from './migrate-security-paths.mjs';
@@ -555,7 +555,8 @@ const REQUEST_SHAPES = {
   'ownership.json': isPlainObj,
   'managed-keys.json': isPlainObj,
   'omissions.json': isPlainObj,
-  'manifest-metadata.json': (v) => isPlainObj(v) && Object.keys(v).every((k) => k === 'codexSnippetSha256')
+  'manifest-metadata.json': (v) => isPlainObj(v) && Object.keys(v).every((k) => k === 'codexSnippetSha256' || k === 'confirmedPaths')
+    && (!hasOwn(v, 'confirmedPaths') || confirmedPathsIssue(v.confirmedPaths) === null)
     && (!hasOwn(v, 'codexSnippetSha256') || (typeof v.codexSnippetSha256 === 'string' && HEX64.test(v.codexSnippetSha256))),
   'transaction-inputs.json': (v) => Array.isArray(v) && v.every((x) => typeof x === 'string'),
 };
@@ -706,10 +707,11 @@ function deriveRecords(priorFiles, ops, req, skip = new Set()) {
 /**
  * The manifest to write: prior extension fields, the derived records, the plan's headers. Written only
  * when there is real work; a genuine no-op leaves every manifest byte alone. One manifest operation only for a
- * changed snippet hash of an existing manifest. Shared by prepare and commit.
+ * changed snippet hash of an existing manifest or changed confirmed paths. Shared by prepare and commit.
  */
-function buildManifest({ prior, files, fileOps, writes, snippet, mode, agents, head, version }) {
-  const manifestChange = Boolean(prior) && snippet !== undefined && snippet !== prior.codexSnippetSha256;
+function buildManifest({ prior, files, fileOps, writes, snippet, confirmed, mode, agents, head, version }) {
+  const manifestChange = (Boolean(prior) && snippet !== undefined && snippet !== prior.codexSnippetSha256)
+    || (confirmed !== undefined && !canonEq(confirmed, prior?.confirmedPaths ?? {}));
   const metadataOps = [...fileOps];
   let manifestAfter = null;
   if (writes || metadataOps.length || manifestChange) {
@@ -717,10 +719,10 @@ function buildManifest({ prior, files, fileOps, writes, snippet, mode, agents, h
     const extra = Object.fromEntries(Object.entries(prior || {}).filter(([k]) => !known.includes(k)));
     manifestAfter = {
       schema: 3, skill: 'project-setup', skillVersion: version, mode, agents, sourceCommit: head,
-      ...extra, ...(snippet !== undefined ? { codexSnippetSha256: snippet } : {}), files: Object.fromEntries(Object.keys(files).sort().map((k) => [k, files[k]])),
+      ...extra, ...(snippet !== undefined ? { codexSnippetSha256: snippet } : {}), ...(confirmed !== undefined ? { confirmedPaths: confirmed } : {}), files: Object.fromEntries(Object.keys(files).sort().map((k) => [k, files[k]])),
     };
     const headerOf = (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== 'files'));
-    if (manifestChange) metadataOps.push({ kind: 'manifest', target: MANIFEST_REL, before: headerOf(prior), after: headerOf(manifestAfter), requiresApproval: false, reasons: [] });
+    if (manifestChange) metadataOps.push({ kind: 'manifest', target: MANIFEST_REL, before: prior ? headerOf(prior) : null, after: headerOf(manifestAfter), requiresApproval: false, reasons: [] });
   }
   return { manifestAfter, metadataOps };
 }
@@ -1416,6 +1418,7 @@ function templateReview(o) {
   const shown = (text, line) => inserted && !hidden.has(line) && NEW_TEMPLATE_LINE.test(text);
   return {
     unchanged: now.length - added.length, added, removed: lacking(was, now, byName),
+    commentedOut: lacking(...[after, before].map((text) => [...commentedEnvNames(text)]), (name) => name),
     newLines: next.slice(start, next.length - end)
       .filter(({ text }) => !/^# project-setup:(?:begin|end) id=env-example$/.test(text))
       .map(({ line, text }) => ({ line, text: shown(text, line) ? text : '<not shown>' })),
@@ -1561,7 +1564,7 @@ function verifyManifest(plan, draftOf) {
   if (d.rejects.length) refuse();
   const { manifestAfter, metadataOps } = buildManifest({
     prior: prior.manifest, files: d.files, fileOps: d.fileOps, writes: ops.some((o) => o.action !== 'unchanged'),
-    snippet: data['manifest-metadata.json'] ? data['manifest-metadata.json'].codexSnippetSha256 : undefined,
+    snippet: data['manifest-metadata.json']?.codexSnippetSha256, confirmed: data['manifest-metadata.json']?.confirmedPaths,
     mode: plan.mode, agents: plan.agents, head: plan.head, version: plan.skillVersion,
   });
   if (!canonEq(metadataOps, plan.metadataOps) || !canonEq(manifestAfter, plan.manifestAfter)) refuse();
@@ -1617,7 +1620,8 @@ else if (cmd === 'prepare') {
   const head = git(['rev-parse', '--short', 'HEAD'], root).stdout || null;
   const writes = a.ops.filter((o) => o.action !== 'unchanged');
   const { manifestAfter, metadataOps } = buildManifest({
-    prior: a.prior, files: a.files, fileOps: a.fileOps, writes: writes.length > 0, snippet: a.requests['manifest-metadata.json'].data?.codexSnippetSha256,
+    prior: a.prior, files: a.files, fileOps: a.fileOps, writes: writes.length > 0,
+    snippet: a.requests['manifest-metadata.json'].data?.codexSnippetSha256, confirmed: a.requests['manifest-metadata.json'].data?.confirmedPaths,
     mode, agents, head, version: a.version,
   });
   const metadata = {};

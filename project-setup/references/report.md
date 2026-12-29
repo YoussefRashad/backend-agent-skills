@@ -29,7 +29,7 @@ pass N / warn N / fail N; list every warn and fail.
 Setup does not verify at run time that secret reads are isolated.
 
 ### Security findings (names and file:line only)
-- tracked secret files; each tracked path the user confirmed as no secret: a gap, not read, documented or
+- tracked secret files; each path the user confirmed as no secret, now or in `secrets.confirmed`: a gap, not read, documented or
   reviewed, and whether the installed reader and policy protect it
 - protected files in the Git history, or an incomplete check
 - possible real values in env templates, risky shared allows, ineffective rules, legacy hooks
