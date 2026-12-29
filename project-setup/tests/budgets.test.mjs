@@ -142,6 +142,16 @@ for (const [id, condition, text, expected] of [
 }
 
 const state = lf('references/state-and-apply.md');
+test('should fill the Git rule of AGENTS.md from two fixed sentences (4.1/git-rule)', () => {
+  assert.ok(lf('assets/templates/AGENTS.md').includes('\n- {{GIT_RULE}}\n'));
+  const rules = lf('references/docs-generation.md').split('\n\n').filter(p => p.startsWith('  > '));
+  assert.deepEqual(rules.map(p => p.replace(/^ *> /gm, '').replaceAll('\n', ' ')), [
+    'Normal Git is fine for diffs and history; never name a protected path in a Git command.',
+    'Read diffs and history only via `node .ai/tools/git-safe.mjs` (uncommitted changes: `review-diff --base HEAD`): '
+      + 'the Git history holds protected files, or its check was incomplete.',
+  ]);
+});
+
 test('should document the policy update command (A10)', () => {
   assert.ok(state.includes('node <SKILL_DIR>/scripts/merge-claude-settings.mjs --run-id <id>'));
 });

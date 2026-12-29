@@ -395,6 +395,37 @@ function claudeOffOverrides() {
   return new Set([...effective].filter(([, v]) => v === 'off').map(([k]) => k));
 }
 
+/**
+ * Plugin ids (`name@marketplace`) whose effective enabledPlugins value is an explicit false, in the same precedence order.
+ * Any other value enables again. A settings layer that is present but unreadable or malformed could enable any plugin, so
+ * then nothing counts as disabled. Managed policy and command-line settings are not visible here.
+ */
+function claudeOffPlugins() {
+  const localText = safeRead('.claude/settings.local.json');
+  let local = {};
+  if (localText !== null) { try { local = JSON.parse(localText.replace(/^\uFEFF/, '')); } catch { return new Set(); } }
+  else if (exists('.claude/settings.local.json')) return new Set();
+  if (sharedSettings.state !== 'ok' && sharedSettings.state !== 'absent') return new Set();
+  const effective = new Map();
+  const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  for (const layer of [readUserJson(path.join(claudeHome, 'settings.json')) ?? {}, sharedSettings.state === 'ok' ? sharedSettings.value : {}, local]) {
+    const plugins = isPlain(layer) && layer.enabledPlugins === undefined ? {} : layer?.enabledPlugins;
+    if (!isPlain(plugins)) return new Set();
+    for (const [id, value] of Object.entries(plugins)) effective.set(id, value);
+  }
+  return new Set([...effective].filter(([, value]) => value === false).map(([id]) => id));
+}
+
+/** The plugin id of a copy below the plugins directory, or null: cache/<marketplace>/<name>/, or a plugin synced from claude.ai. */
+function pluginId(dir) {
+  const base = path.join(claudeHome, 'plugins');
+  const [kind, first, second, next] = path.relative(base, dir).split(path.sep);
+  if (!next) return null;
+  if (kind === 'cache') return `${second}@${first}`;
+  const name = kind === 'synced' ? readUserJson(path.join(base, kind, first, second, '.claude-plugin', 'plugin.json'))?.name : null;
+  return typeof name === 'string' ? `${name}@synced` : null;
+}
+
 /** SKILL.md paths disabled through [[skills.config]] enabled=false in Codex config files. */
 function codexDisabledSkills() {
   const byFile = {};
@@ -423,14 +454,15 @@ function findSkillInstalls() {
     ...scanSkillCopies(path.join(claudeHome, 'plugins'), 6).map((dir) => ({ tool: 'claude', scope: 'plugin', dir })),
   ];
   const off = claudeOffOverrides();
+  const pluginsOff = claudeOffPlugins();
   const codexOff = codexDisabledSkills();
   const found = [];
-  const seen = new Set();
+  const seen = new Map();
   for (const c of candidates) {
     const canon = canonicalPath(c.dir);
     const key = `${c.tool}|${canon}`;
-    if (seen.has(key)) continue; // same directory reached twice (e.g. CODEX_HOME == ~/.agents) is one copy
-    seen.add(key);
+    const earlier = seen.get(key);
+    if (earlier && !earlier.disabled) continue; // same directory reached twice (e.g. CODEX_HOME == ~/.agents) is one copy, active if any path is
     let ver = 'unknown';
     const versionFile = path.join(c.dir, 'VERSION');
     const text = c.scope === 'repo' ? safeRead(toPosix(path.relative(root, versionFile))) : readUserFile(versionFile);
@@ -443,12 +475,18 @@ function findSkillInstalls() {
       // Plugin skills are excluded from skillOverrides (Claude Code docs), so an override never disables them here.
       const identity = c.scope === 'synced' ? 'anthropic-skills:project-setup' : c.scope === 'plugin' ? null : 'project-setup';
       if (identity && off.has(identity)) disabledBy.push(`skillOverrides "${identity}": "off"`);
-      if (c.scope === 'plugin' && [...off].some((k) => /:project-setup$/.test(k))) overrideNote = 'skillOverrides does not apply to plugin skills; disable the plugin or have its owner remove v1';
+      const plugin = c.scope === 'plugin' ? pluginId(c.dir) : null;
+      if (pluginsOff.has(plugin)) disabledBy.push(`enabledPlugins "${plugin}": false`);
+      else if (c.scope === 'plugin' && [...off].some((k) => /:project-setup$/.test(k))) overrideNote = 'skillOverrides does not apply to plugin skills; disable the plugin or have its owner remove v1';
     } else {
       if ((codexOff['config.toml'] || []).includes(canon)) disabledBy.push('config.toml [[skills.config]] enabled=false');
     }
     const profiles = c.tool === 'codex' ? Object.entries(codexOff).filter(([f, l]) => f !== 'config.toml' && l.includes(canon)).map(([f]) => f.replace(/\.config\.toml$/, '')) : [];
-    found.push({ tool: c.tool, scope: c.scope, path: toPosix(c.dir), version: ver, disabled: disabledBy.length > 0, disabledBy, disabledOnlyInProfiles: profiles, ...(overrideNote ? { note: overrideNote } : {}) });
+    const copy = { tool: c.tool, scope: c.scope, path: toPosix(c.dir), version: ver, disabled: disabledBy.length > 0, disabledBy, disabledOnlyInProfiles: profiles, ...(overrideNote ? { note: overrideNote } : {}) };
+    if (!earlier) found.push(copy);
+    else if (!copy.disabled) found[found.indexOf(earlier)] = copy;
+    else continue;
+    seen.set(key, copy);
   }
   return found;
 }
@@ -578,5 +616,5 @@ ok({
   installConflicts,
   installerBackups,
   invalidOverrides,
-  installsNote: 'Filesystem scan (incl. synced subfolders) plus Claude skillOverrides "off" and Codex config.toml [[skills.config]] enabled=false. Copies disabled only in a Codex profile are reported but still counted, because the profile applies only when Codex is started with -p. Skills synced from claude.ai can appear only after the first restart. The skill list reported by a NEW session of the running tool is authoritative.',
+  installsNote: 'Filesystem scan (incl. synced subfolders) plus Claude skillOverrides "off", enabledPlugins false and Codex config.toml [[skills.config]] enabled=false. Copies disabled only in a Codex profile are reported but still counted, because the profile applies only when Codex is started with -p. Skills synced from claude.ai can appear only after the first restart. The skill list reported by a NEW session of the running tool is authoritative.',
 });

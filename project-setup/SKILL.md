@@ -3,7 +3,7 @@ name: project-setup
 description: Set up, migrate, or update shared AI-agent scaffolding for a backend repository so Claude Code and Codex work from the same rules - AGENTS.md as the shared source of truth, CLAUDE.md importing it, shared reviewer and docs-sync agents with thin per-tool wrappers, secret-path protection for both tools, and project docs generated from the actual code. Use this whenever the user wants to set up, install, initialize, re-run, upgrade, or migrate project setup, AGENTS.md, CLAUDE.md, agent docs, or reviewer/docs-sync agents in a repo, including repos with hand-written files and new or empty repos. Treats the codebase as sensitive (fintech-grade), never reads secrets, enforces plan-and-confirm gates, and changes documentation and agent configuration only.
 ---
 
-# project-setup 4.0.0
+# project-setup 4.1.0
 
 Read this file fully, a reference only when a step says so.
 
@@ -82,6 +82,12 @@ demands it; the plan hash (in Codex on Windows the user then runs the commit); t
    continue, keep the pattern and report the gap. Names in `secrets.history` do not stop setup.
 3. Classify the mode with `references/modes.md`. `unsupported`: stop and follow
    detect's message. `invalid`: stop; repair or restore it.
+   - If `AGENTS.md` allows normal Git but detect's history result does not: full run only.
+   - Only new environment names: follow "Environment names only" there instead.
+   - Mode `update` and the recorded version is this one: run `validate.mjs`. If it gives no `fail` and no `drift` or
+     `policy-managed` warning, **stop**, unless the user asked for a full run. Report that the
+     version is current and validate found no drift in tracked content, every warning, and what was **not** checked: the docs
+     against the code, and updates declined earlier. Ask: stop, `docs-sync` on a range, or the full run.
 4. Read every unprotected instruction file in full (`AGENTS.md`, `CLAUDE.md`, nested ones,
    `.claude/agents/*`, `.codex/agents/*`), `README.md` and the `docs/` and `.ai/` indexes. Never open,
    check or draft a protected one; report it as an incomplete update. Existing decisions outrank your

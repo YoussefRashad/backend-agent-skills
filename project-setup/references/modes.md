@@ -85,6 +85,17 @@ recorded tools that `data/runtime-units.json` lacks: never ask or restore.
 For agents and wrappers follow `references/update-agents.md`. Identical output: zero diff, manifest
 included.
 
+**Environment names only.** Adds names, like those `docs-sync` listed in `TODO.md`, to the root
+`.env.example`. Only in mode `update` with this skill's version recorded; otherwise the full run. The main
+session does it, not an agent. It reads only `references/report.md` and what these steps name:
+
+1. Check each name and its `required` and `secret` flags in the config code. Show them, ask about an unknown flag
+   and wait for approval.
+2. `lock.mjs acquire`, `apply.mjs init`, `env-keys.mjs merge` (`SKILL.md`, Phase 1). Nothing added and
+   no note resolved: Phase 5.
+3. Draft only `TODO.md`, without the notes this run resolves.
+4. `SKILL.md`: Phase 2 from step 2, with `--mode update`; Phase 3, steps 1 and 2; Phase 5.
+
 ## Running from either tool
 
 Either tool may run the full setup for both. It cannot prove that the other loads its files: report

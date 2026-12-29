@@ -3,8 +3,6 @@
 Behaviour depends on the version. Record the version from `detect.mjs` in the report, and verify at
 runtime rather than trusting this file.
 
-Sessions MUST start at the target repository root (`SKILL.md`); `cd` does not repair a start below it.
-
 You MUST commit the installed setup before starting worktree sessions, so each new worktree contains
 its own root instructions and settings. A worktree created before that commit may lack its own
 `CLAUDE.md` and be refused under the outer checkout's rule.
@@ -70,7 +68,6 @@ unwanted one by hand. A settings draft that changes an allow or adds a `!` deny 
 
 The OS sandbox is what turns a read deny into a subprocess-proof control. It is not available on
 native Windows and is off by default elsewhere; file tools, MCP servers and hooks are outside it.
-Report its status as observed (enabled / not enabled / unavailable), never assumed.
 
 On native Windows a script that Claude starts can read files that the denies protect. Real protection
 there means no real secrets in development working trees, or WSL2 with the sandbox enabled.
@@ -86,9 +83,8 @@ remove or convert it. A project that 3.x set up can still have its hook and the 
 
 ## Subagent wrappers
 
-The shipped wrappers have no `model:` line. Observed once per case on Claude
-Code 2.1.354 (Windows, headless): an agent without that line ran on Opus while the session ran on
-Sonnet, and `model: haiku` ran on Haiku. The reviewer has no Edit or Write tool. If the canonical
+The shipped wrappers have no `model:` line, so Claude Code picks the model, not always the session's.
+The reviewer has no Edit or Write tool. If the canonical
 file is missing, the wrapper stops instead of improvising.
 
 When you delegate, state the original start directory, the repository root and the current directory

@@ -15,9 +15,7 @@ Package manager: {{PACKAGE_MANAGER}} · Runtime: {{RUNTIME_VERSION}}
   Never open any `.env*` file or anything below a `.env*` directory, whatever that policy says;
   `.env.example` belongs to project-setup's reviewed `env-keys`/`apply` flow. Reports contain key names, never values.
   Env variable names come from config/validation code or `env-keys`, never from env files.
-- Normal Git is fine for diffs and history; never name a protected path in a Git command. If
-  `TODO.md` or this file lists protected files in Git history or an incomplete check, read diffs
-  and history only via `node .ai/tools/git-safe.mjs`.
+- {{GIT_RULE}}
 - Never log or return personal data or secrets. Redact before logging.
 - Money, balance, payment, and points flows: no read-modify-write without a lock or atomic
   statement; no retry without proven idempotency; see the money/auth row under Where to look.

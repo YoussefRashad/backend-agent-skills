@@ -335,19 +335,44 @@ export const TEMPLATE_RECORD = 'env-template.json';
 const ENV_SECRETISH = /(SECRET|TOKEN|PASSWORD|PASSWD|PASS$|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|_KEY$|DSN|SALT|SIGNING|CERT)/i;
 const ENV_PLACEHOLDER = /^(|<[^>]*>|changeme|change_me|xxx+|your[_-].*|example.*|placeholder|todo|redacted|\*+|""|'')$/i;
 
+// A quoted value after `NAME=` (or dotenv's `NAME: `), also on a later line or under a name that is not reported. It ends where dotenv
+// ends it: at the next unescaped quote of the same kind with only a comment after it on that line.
+const ENV_QUOTE_START = /[^\S\n]*(?:export[^\S\n]+)?[\w.-]+(?:\s*=|:\s)\s*(?=['"`])/y;
+const ENV_QUOTED = /(['"`])((?:\\\1|(?!\1)[^])*)\1[^\S\n]*(?:#[^\n]*)?(?=\n|$)/y;
+
 /**
- * Key names and value classifications of an env template, never values. Moved unchanged from env-keys.mjs so the
- * draft review classifies vault files in-process with the same rules: one entry per assignment line, in file order,
- * duplicates kept, 1-based line numbers. Pure: no filesystem, process or environment access.
+ * Key names and value classifications of an env template, never values. The draft review classifies vault files with
+ * the same rules: one entry per assignment, in file order, duplicates kept, 1-based line numbers. The later lines of a
+ * quoted multi-line value are part of the value: one like `abc=` (the end of a key) is never reported as a name.
+ * A quote that never closes throws ENV_TEMPLATE_QUOTE, because nobody can tell its value from the names after it.
+ * Pure: no filesystem, process or environment access.
  */
 export function classifyEnvTemplate(text) {
   if (typeof text !== 'string') throw Object.assign(new Error('ENV_TEMPLATE_TEXT: text must be a string'), { code: 'ENV_TEMPLATE_TEXT' });
+  text = text.replace(/\r\n?|[\u2028\u2029]/g, '\n'); // where dotenv's own pattern starts a line
   const entries = [];
-  text.split(/\r?\n/).forEach((line, i) => {
-    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*)$/);
+  let offset = 0;
+  let valueEnd = 0; // the end of the last multi-line value
+  text.split('\n').forEach((line, i) => {
+    const start = offset;
+    offset += line.length + 1;
+    if (start < valueEnd) return;
+    let multiline = null;
+    ENV_QUOTE_START.lastIndex = start;
+    if (ENV_QUOTE_START.test(text)) {
+      const open = ENV_QUOTE_START.lastIndex;
+      ENV_QUOTED.lastIndex = open;
+      const q = ENV_QUOTED.exec(text);
+      const end = q && open + q[0].length;
+      if (q && end > start + line.length) { multiline = q[2]; valueEnd = end; }
+      else if (!q && !text.slice(open + 1).split('\n', 1)[0].replace(/\\./g, '').includes(text[open])) {
+        throw Object.assign(new Error(`ENV_TEMPLATE_QUOTE: a quoted value that starts on line ${i + 1} has no clear end`), { code: 'ENV_TEMPLATE_QUOTE', line: i + 1 });
+      }
+    }
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)(?:\s*=|:(?=\s|$))\s*([^\n]*)$/);
     if (!m) return;
     const [, name, rawValue] = m;
-    const value = rawValue.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    const value = multiline?.trim() ?? rawValue.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
     let state;
     if (ENV_PLACEHOLDER.test(value)) state = value === '' ? 'empty' : 'placeholder';
     else if (ENV_SECRETISH.test(name) || /:\/\/[^/\s]*:[^@\s]+@/.test(value)) state = 'possible-real-secret';
