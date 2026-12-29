@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { main, mergeTemplateText, parseEnvArgs } from '../scripts/env-keys.mjs';
-import { classifyEnvTemplate } from '../scripts/lib.mjs';
+import { classifyEnvTemplate, commentedEnvNames } from '../scripts/lib.mjs';
 import { asset, fixture, forbidReads, json, linkDir, linkFile, manifest, put, sha, success, rewritePlan } from './helpers/fixture.mjs';
 
 const template = '.env.example', policy = '.ai/security-paths.json';
@@ -124,7 +124,7 @@ for (const alt of [undefined, '.env.sample', '.env.template', 'nested/.env.examp
       assert.equal(r.manualSteps.length, 1);
       assert.match(r.manualSteps[0], /Template missing/);
       const fields = args[0] === 'keys' ? { keys: [], possibleRealSecrets: [] } :
-        { changed: false, added: [], existingPossibleRealSecrets: [] };
+        { changed: false, added: [], commentedOut: [], assignedEmpty: [], existingPossibleRealSecrets: [] };
       assert.deepEqual(r, { ok: true, file: template, exists: false, ...fields, containsValues: false, manualSteps: r.manualSteps });
     }
     call(f, ['keys', '--file', template], 'ENV_TEMPLATE_INPUT');
@@ -170,10 +170,10 @@ test('should preserve existing assignments when appending grouped names (R93/C9/
     const input = lines([...prefix, end, 'TAIL=1']);
     const expected = lines([...prefix, '# --- Auth ---', '# New (required, secret)', 'NEW=', '# (optional, non-secret)', 'Y=',
       '# --- Other ---', '# (optional, non-secret)', 'X=', '# (optional, non-secret)', 'Z=', end, 'TAIL=1']);
-    assert.deepEqual(mergeTemplateText(input, wanted), { added: ['NEW', 'X', 'Y', 'Z'], text: expected });
-    assert.deepEqual(mergeTemplateText(expected, wanted), { added: [], text: expected });
+    assert.deepEqual(mergeTemplateText(input, wanted), { added: ['NEW', 'X', 'Y', 'Z'], commentedOut: [], assignedEmpty: [], text: expected });
+    assert.deepEqual(mergeTemplateText(expected, wanted), { added: [], commentedOut: [], assignedEmpty: [], text: expected });
     const raw = '\uFEFFOUT=\r\nOLD=1\n';
-    assert.deepEqual(mergeTemplateText(raw, [{ name: 'OUT' }]), { text: raw, added: [] });
+    assert.deepEqual(mergeTemplateText(raw, [{ name: 'OUT' }]), { text: raw, added: [], commentedOut: [], assignedEmpty: [] });
   }
 });
 
@@ -348,8 +348,9 @@ function staged(t) {
 
 test('should review only names and restore exact bytes when a vault change is rolled back (R93/C9/vault R97/C9/template-boundary)', t => {
   const f = staged(t);
-  const before = [entry('TOKEN', 1, 'possible-real-secret'), entry('PORT', 2, 'non-placeholder')];
-  const expected = [{ target: template, action: 'modify', classification: 'env-template', before, after: [...before, entry('NEW', 7, 'empty')] }];
+  const expected = [{ target: template, action: 'modify', classification: 'env-template',
+    unchanged: 2, added: [entry('NEW', 7, 'empty')], removed: [],
+    newLines: block.trimEnd().split('\n').slice(1, -1).map((text, i) => ({ line: i + 5, text })) }];
   const preview = report(f.diff(), 0);
   assert.equal(preview.prepared, false);
   assert.deepEqual(preview.files, []);
@@ -738,7 +739,7 @@ for (const [kind, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['CR', '\r']]) {
 
 test('should add no second assignment for a name written with a colon (4.1/colon)', () => {
   for (const text of ['NEW: x\n', 'NEW: "first\nlast"\n', 'export NEW:\n"x"\n'])
-    assert.deepEqual(mergeTemplateText(text, names), { text, added: [] });
+    assert.deepEqual(mergeTemplateText(text, names), { text, added: [], commentedOut: [], assignedEmpty: [] });
   assert.deepEqual(mergeTemplateText('NEW:x\n', names).added, ['NEW']);
 });
 
@@ -789,3 +790,56 @@ for (const withTodo of [false, true]) {
     success(f.script('lock', ['release', '--run-id', f.id]));
   });
 }
+
+test('should write a commented-out line when an empty value breaks the application (4.2/commented)', () => {
+  const rows = [{ name: 'LIMIT', required: true, commentedOut: true, description: 'Limit' }, { name: 'PLAIN' }];
+  const first = mergeTemplateText('A=1\n', rows);
+  assert.deepEqual(first.added, ['LIMIT', 'PLAIN']);
+  assert.match(first.text, /\n# Limit \(required, non-secret; an empty value breaks the application\)\n# LIMIT=\n# \(optional, non-secret\)\nPLAIN=\n/);
+  assert.deepEqual(classifyEnvTemplate(first.text).map(e => e.name), ['A', 'PLAIN']);
+  assert.deepEqual([...commentedEnvNames(first.text)], ['LIMIT']);
+  // A later run keeps it commented out, also when its row forgets the field, and says so.
+  for (const later of [rows, [{ name: 'LIMIT' }, { name: 'LIMIT' }, { name: 'PLAIN' }]])
+    assert.deepEqual(mergeTemplateText(first.text, later), { text: first.text, added: [], commentedOut: ['LIMIT'], assignedEmpty: [] });
+});
+
+test('should count only a real commented assignment as commented out (4.2/commented-names)', () => {
+  for (const line of ['# NEW=', '#NEW=x', '  ## export NEW = 1']) {
+    assert.deepEqual([...commentedEnvNames(line + '\n')], ['NEW']);
+    assert.deepEqual(mergeTemplateText(line + '\n', names), { text: line + '\n', added: [], commentedOut: ['NEW'], assignedEmpty: [] });
+    assert.deepEqual(mergeTemplateText(line + '\nNEW=\n', names).commentedOut, []); // assigned as well
+  }
+  for (const text of ['# NEW: a note\n', 'OLD=1 # NEW=\n', '# set NEW=1\n', 'A="first\n# NEW=\nlast"\n'])
+    assert.deepEqual(mergeTemplateText(text, names).added, ['NEW']);
+  assert.throws(() => mergeTemplateText('', [{ name: 'A', commentedOut: 'yes' }]), { code: 'ENV_KEYS_SCHEMA' });
+});
+
+test('should refuse a commented-out line that would land inside a quoted value (4.2/commented-in-value)', () => {
+  const text = `${begin}\nA="first\n${end}\nlast"\n`;
+  assert.throws(() => mergeTemplateText(text, [{ name: 'NEW', commentedOut: true }]), { code: 'ENV_MARKERS' });
+});
+
+test('should name an empty assignment that should be commented out (4.2/assigned-empty)', () => {
+  const rows = ['EMPTY', 'SET', 'GONE'].map(name => ({ name, commentedOut: true }));
+  const r = mergeTemplateText('EMPTY=\nSET=5\nPLAIN=\n', [...rows, { name: 'PLAIN' }]);
+  assert.deepEqual([r.added, r.commentedOut, r.assignedEmpty], [['GONE'], [], ['EMPTY']]);
+  assert.match(r.text, /^EMPTY=\nSET=5\n/); // the owner changes the line, never the script
+  for (const value of ['', '""', "''", ' # note', '#note', '""#note', "'' # note"])
+    assert.deepEqual(mergeTemplateText(`EMPTY=${value}\n`, rows.slice(0, 1)).assignedEmpty, ['EMPTY'], value);
+  for (const value of ['0', ' x # note', '"# note"', '"\n#x\n"'])
+    assert.deepEqual(mergeTemplateText(`EMPTY=${value}\n`, rows.slice(0, 1)).assignedEmpty, [], value);
+  assert.equal(classifyEnvTemplate('TOKEN= # value\n')[0].valueState, 'possible-real-secret'); // stays the stricter state
+});
+
+test('should refuse a description that reads like an assignment (4.2/description)', () => {
+  for (const description of ['TTL = seconds', 'TTL=5', '# export TTL=x'])
+    assert.throws(() => mergeTemplateText('', [{ name: 'NEW', description }]), { code: 'ENV_KEYS_SCHEMA' });
+  assert.deepEqual(mergeTemplateText('', [{ name: 'NEW', description: 'use a=b form' }]).added, ['NEW']);
+});
+
+test('should report the commented-out names in the command output (4.2/cli)', t => {
+  const f = fixture(t, { [template]: '# OFF=\nEMPTY=\n', 'names.json': [{ name: 'OFF' }, { name: 'EMPTY', commentedOut: true }, { name: 'NEW', commentedOut: true }] });
+  f.begin();
+  const r = report(f.script('env-keys', merge()), 0);
+  assert.deepEqual([r.added, r.commentedOut, r.assignedEmpty], [['NEW'], ['OFF'], ['EMPTY']]);
+});

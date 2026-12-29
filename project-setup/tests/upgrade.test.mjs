@@ -96,7 +96,7 @@ for (const command of ['detect', 'prepare', 'validate']) {
       const j = success(r);
       assert.equal(j.mode, 'unsupported');
       assert.deepEqual(j.ai.manifest, { schema: 2, skillVersion: '2.0.0', mode: null,
-        status: 'unsupported', needsUpdate: false, errors: [unsupportedSchema] });
+        status: 'unsupported', errors: [unsupportedSchema] });
       assert.ok(j.warnings.includes(unsupportedSchema));
       assert.equal(Object.hasOwn(j, 'plan'), false);
     } else if (command === 'prepare') {
@@ -167,7 +167,7 @@ test('should preserve the link and produce no second write when CLAUDE.md links 
     assert.equal(f.get(shared), expected);
     assert.equal(records(f)[alias], undefined);
     assert.deepEqual(records(f)[shared], { ownership: 'blocks', blocks: { claude: normalizedHash(body) } });
-    assert.deepEqual(drift().blocks, [{ id: 'claude', state: 'unchanged' }]);
+    assert.deepEqual(drift().blocks, [{ id: 'claude', state: 'unchanged', shipped: 'same' }]);
     const result = success(f.script('validate'));
     assert.deepEqual(result.results.filter(r => ['drift', 'claude-import'].includes(r.check)), []);
   }
@@ -275,7 +275,7 @@ test('should allow two successive template additions when the vault manages the 
     success(f.script('env-keys', ['merge', '--template', 'auto', '--keys', 'names.json', '--run-id', f.id]));
     const plan = success(f.prepare());
     const [entry] = success(f.diff()).vault;
-    assert.deepEqual(entry.after.map(row => row.name), names);
+    assert.deepEqual(entry.added.map(row => row.name), names.slice(-1));
     assert.equal(plan.ops[0].userContentChange, false);
     success(f.commit(plan.planSha256));
   }
@@ -622,4 +622,46 @@ test('should require approval for every hook edit and for dropping a recorded ho
   rejected(f.prepare(), 'APPLY_APPROVAL_REQUIRED', settings);
   success(f.commit(success(f.prepareApproved([settings])).planSha256));
   assert.deepEqual(records(f)[settings].managed.hooks, []);
+});
+
+test('should say whether each installed block holds the text of this version (4.2/shipped)', t => {
+  const ids = ['agents', 'critical-rules'];
+  const template = Object.fromEntries(instructions('AGENTS.md').blocks.map(b => [b.id, b.inner]));
+  const wrap = (id, inner) => `<!-- project-setup:begin id=${id} -->\n${inner}\n<!-- project-setup:end id=${id} -->\n`;
+  const filled = template['critical-rules'].replace('{{GIT_RULE}}', 'One rule.').replace('{{DB_CHANGE_POLICY}}', 'manual DDL');
+  const states = (agents, critical, extra = '') => {
+    const text = wrap('agents', agents) + wrap('critical-rules', critical) + extra;
+    const f = fixture(t, { 'AGENTS.md': text, '.ai/manifest.json': manifest({ 'AGENTS.md': { ownership: 'blocks',
+      blocks: Object.fromEntries([...ids, 'mine'].map(id => [id, normalizedHash(id)])) } }) });
+    return Object.fromEntries(success(f.script('blocks', ['drift', '--file', 'AGENTS.md'])).blocks.map(b => [b.id, b.shipped]));
+  };
+  assert.deepEqual(states(template.agents, filled, wrap('mine', 'x')), { agents: 'same', 'critical-rules': 'filled', mine: null });
+  assert.deepEqual(states(template.agents.replace(/\n/g, '\r\n'), filled), { agents: 'same', 'critical-rules': 'filled', mine: null });
+  for (const [from, to] of [['Database changes', 'Schema changes'], ['## Critical rules', '## Rules'], [/is not covered\.$/, 'is not covered. More.']])
+    assert.equal(states(template.agents + '\nold line', filled.replace(from, to))['critical-rules'], 'differs');
+  assert.equal(states(template.agents + '\nold line', filled).agents, 'differs');
+});
+
+test('should compare a full file with the shipped one when drift is checked (4.2/shipped-full)', t => {
+  const reviewer = '.ai/agents/reviewer.md', tool = '.ai/tools/git-safe.mjs', other = 'docs/own.md';
+  const nested = 'src/pay/CLAUDE.md';
+  const texts = { [nested]: asset('assets/templates/nested-CLAUDE.md'), [reviewer]: 'old\n', [tool]: asset('assets/tools/git-safe.mjs'), [other]: 'own\n' };
+  const f = fixture(t, { ...texts, '.ai/manifest.json': manifest(Object.fromEntries(Object.entries(texts).map(([k, v]) => [k, full(v)]))) });
+  for (const [file, shipped] of [[nested, 'same'], [reviewer, 'differs'], [tool, 'same'], [other, null]])
+    assert.deepEqual(success(f.script('blocks', ['drift', '--file', file])), { ok: true, file, ownership: 'full', userModified: false, shipped });
+});
+
+test('should know every block that setup ships, nested and linked files included (4.2/shipped-places)', t => {
+  const inner = (file, id) => parseBlocks(asset('assets/templates/' + file)).blocks.find(b => b.id === id)?.inner;
+  const cases = [['CLAUDE.md', 'claude', inner('CLAUDE.md', 'claude'), 'same'], ['AGENTS.md', 'claude', inner('CLAUDE.md', 'claude').replace(' (imported above)', ''), 'same'],
+    ['.gitignore', 'gitignore', asset('assets/templates/gitignore-block.txt').trimEnd(), 'same'],
+    ...['AGENTS.md', 'CLAUDE.md'].flatMap(file => parseBlocks(asset('assets/templates/nested-' + file)).blocks
+      .map(b => ['src/pay/' + file, b.id, b.inner, 'same'])), ['src/pay/AGENTS.md', 'agents', 'x', null]];
+  assert.ok(cases.length >= 5);
+  for (const [file, id, text, shipped] of cases) {
+    const f = fixture(t, { [file]: upsertBlock('', id, text, file === '.gitignore' ? 'hash' : 'md'),
+      '.ai/manifest.json': manifest({ [file]: { ownership: 'blocks', blocks: { [id]: normalizedHash(text), gone: normalizedHash('x') } } }) });
+    assert.deepEqual(success(f.script('blocks', ['drift', '--file', file])).blocks,
+      [{ id, state: 'unchanged', shipped }, { id: 'gone', state: 'removed-by-user', shipped: null }]);
+  }
 });

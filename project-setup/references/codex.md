@@ -1,21 +1,18 @@
 # Codex specifics
 
-Several features are beta upstream. Record the Codex version
+Record the Codex version
 from `detect.mjs` and verify at runtime.
 
 ## Instructions and skills
 
 - Codex reads `AGENTS.md` files from the project root down to the directory where it was started,
-  closer files later. `AGENTS.override.md` exists upstream; the skill never creates one.
+  closer files later.
 - Project docs load up to a byte budget (32 KiB by default). Content past it is not seen.
   `validate.mjs` fails above 32 KiB and warns above 150 lines.
-- There is no import syntax. `@path` is plain text; put paths in backticks and say when to read
-  them.
 - Skills load from `.agents/skills` (working directory up to the repository root) and from user and
   admin locations. The installer's default is `~/.agents/skills`; pass `--codex-dir` if your build
   uses another. Never let two copies with the same name be discoverable.
-- Use `--no-daemon` with a long `CODEX_HOME` path: the background server fails on it. Never copy
-  `CODEX_HOME` to shorten the path; that duplicates credentials.
+- Never copy `CODEX_HOME`: that duplicates credentials.
 
 ## Custom agents (`.codex/agents/*.toml`)
 
@@ -93,8 +90,7 @@ git config --global --add safe.directory 'C:/path/to/trusted-checkout'
 
 - Use the path as `git rev-parse --show-toplevel` prints it, with forward slashes.
 - The grant must be in configuration that the sandbox's Git reads. `--global` writes the file named
-  by `GIT_CONFIG_GLOBAL` when it is set (Git 2.32 or later). An administrator can add a system entry
-  instead.
+  by `GIT_CONFIG_GLOBAL` when it is set (Git 2.32 or later).
 - Grant only the exact checkout. `safe.directory = *` disables the check for every repository, and
   an exact entry beside it does not narrow it.
 

@@ -256,7 +256,7 @@ for (const schema of ['2', 1, 2.5, 4, '3', undefined]) {
     const j = detect(fixture(t, { [index]: manifest({}, { schema }) }));
     assert.equal(j.mode, 'invalid');
     assert.deepEqual(j.ai.manifest, { schema: typeof schema === 'number' ? schema : null,
-      mode: 'fresh', skillVersion: asset('VERSION').trim(), status: 'invalid', needsUpdate: false, errors: ['schema must be 3'] });
+      mode: 'fresh', skillVersion: asset('VERSION').trim(), status: 'invalid', errors: ['schema must be 3'] });
     assert.equal(j.ai.securityPolicy, null);
     assert.doesNotMatch(j.warnings.join('\n'), /upgrade this repository/);
   });
@@ -266,7 +266,7 @@ test('should report unsupported before other errors when schema 2 has incomplete
   const j = detect(fixture(t, { [index]: { schema: 2, files: null }, 'CLAUDE.md': provenance }));
   assert.equal(j.mode, 'unsupported');
   assert.deepEqual(j.ai.manifest, { schema: 2, skillVersion: null, mode: null, status: 'unsupported',
-    needsUpdate: false, errors: [unsupportedSchema] });
+    errors: [unsupportedSchema] });
   assert.ok(j.warnings.includes(unsupportedSchema));
   assert.equal(j.ai.securityPolicy, null);
 });
@@ -276,7 +276,6 @@ test('should report invalid when the manifest root is null (4a detect)', t => {
   assert.equal(j.mode, 'invalid');
   assert.equal(j.ai.manifest.status, 'invalid');
   assert.equal(j.ai.manifest.schema, null);
-  assert.equal(j.ai.manifest.needsUpdate, false);
 });
 
 for (const schema of [2, '2', 3]) {
@@ -762,8 +761,8 @@ test('should return null on either side when a version is malformed (A6.5)', () 
   }
 });
 
-for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.1.0', 'current'], ['4.1.0+build', 'current'],
-  ['4.1.0-rc.1', 'current'], ['4.1.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
+for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['4.2.0', 'current'], ['4.2.0+build', 'current'],
+  ['4.2.0-rc.1', 'current'], ['4.2.1-beta.2', 'unsupported'], ['5.0.0', 'unsupported'], ['fixture_unreadable', 'unsupported']]) {
   test(`should report ${status} when the manifest records ${version} (A6.5)`, t => {
     const invalid = version === 'fixture_unreadable';
     const allow = ['Bash(npm test)'];
@@ -781,7 +780,6 @@ for (const [version, status] of [['3.12.0', 'current'], ['4.0.0', 'current'], ['
       return;
     }
     assert.equal(j.mode, 'unsupported');
-    assert.equal(j.ai.manifest.needsUpdate, false);
     assert.equal(j.ai.securityPolicy, null);
     assert.equal(j.claude.allows.managed, null);
     assert.equal(j.ai.manifest.errors.length, 1);
@@ -968,3 +966,11 @@ for (const fault of ['ok', 'exit', 'partial']) {
     else assert.ok(j.warnings.some(w => /history/i.test(w) && /fail|incomplete|not|could|unable|cannot/i.test(w)));
   });
 }
+
+test('should leave out untracked names in node_modules but never a tracked one (4.2/node-modules)', t => {
+  const f = fixture(t, { 'node_modules/a/ca.pem': 'x', 'pkg/node_modules/b/ca.pem': 'x', 'own.pem': 'x', 'node_modules2/c.pem': 'x', 'node_modules/t/tracked.pem': 'x' });
+  f.git('add', '-f', '--', 'node_modules/t/tracked.pem');
+  const { secrets } = success(f.script('detect'));
+  assert.deepEqual([...secrets.presentSecretPaths].sort(), ['node_modules2/c.pem', 'own.pem']);
+  assert.deepEqual(secrets.trackedSecretPaths, ['node_modules/t/tracked.pem']);
+});

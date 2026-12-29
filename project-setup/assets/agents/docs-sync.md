@@ -33,7 +33,7 @@ stop and report the mismatch.
 | Exception filter / error shape | error contract |
 | Logging / metrics / tracing | observability |
 | Module added, moved, removed | module map |
-| Config / env var | configuration (names only); list each new name in `TODO.md` and in your output: required or not, secret or not (`unknown` if the code does not show it), one-line description. The main session adds them to `.env.example` with project-setup's "Environment names only" run |
+| Config / env var | configuration (names only); list each new name in `TODO.md` and in your output: required or not, secret or not, whether an empty value breaks the application (`unknown` if the code does not show it), one-line description. The main session adds them to `.env.example` with project-setup's "Environment names only" run |
 | New domain term / enum | terms |
 | Proven architecture decision | new ADR among the decisions (see rules) |
 | Frozen plan / spec records documentation drift | the affected living design doc, runbook or README; verify against code and preserve the frozen record |

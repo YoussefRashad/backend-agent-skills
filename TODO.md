@@ -103,8 +103,12 @@ Nest 11. See `backend-standards/SKILL.md` § "Nest 12".
   twice on a clone of a public NestJS backend (2026-12-28). Not measured: an interactive session, a private production
   repository, the policy update that only adds driven by a model, and some fixes in a live run
   (`project-setup/RELEASE-NOTES-4.0.0.md`, "Not measured in 4.0.0").
-- project-setup 4.1.0: the "Environment names only" run and the question before a full rerun are tested as scripts or
-  written as instructions only; no model has driven either yet.
+- project-setup 4.2.0: no model has driven the "Environment names only" run, the question before a full rerun, or the
+  texts new in 4.2.0 (one question for tracked protected paths, a start in another repository, `commentedOut`). They are
+  tested as scripts or written as instructions only. The update to 4.1.0 ran once on a private repository, up to the
+  approval of the plan.
+- project-setup `env-keys.mjs`: a value in a commented-out line such as `# TOKEN=...` is not classified or reported, and
+  `# NAME: value` does not count as a commented-out name.
 - project-setup wrapper drafts: headless Claude Code refuses writes below `.claude/agents/`, also inside
   the run's drafts folder, so the owner must copy the two Claude wrappers there. The instructions describe the step for the wrappers since 2026-12-26; it was not measured in
   an interactive session.

@@ -7,7 +7,7 @@ that something is unknown or open, look for the answer in the project's own docs
 ## Drafting managed blocks
 
 Draft a new file as the whole rendered template, except `.gitignore`. In an existing file, replace or
-append one block at a time; `--content` names a file with the block body, without markers:
+append one block at a time; `--content` names a file with the block body, without markers or blank lines at its ends:
 
 ```text
 node <SKILL_DIR>/scripts/blocks.mjs upsert --file <path> --id <block> --content <file> --run-id <id>
@@ -188,7 +188,7 @@ rationale to `TODO.md`. Keep `.ai/decisions/README.md` as an index.
 ## `docs/`
 
 - `api-conventions.md`: versioning, response envelope, pagination, filter and sort, auth headers,
-  rate limits, error format. A Mermaid `sequenceDiagram` only for a complex flow.
+  rate limits, error format.
 - `database.md`: ORM, entities and key relationships, the change policy as practiced, transaction
   patterns and isolation levels in money and state flows. For PostgreSQL flag (document, never
   execute) blocking DDL, table rewrites, `NOT NULL` without default or backfill, non-`CONCURRENTLY`
@@ -206,7 +206,8 @@ default. Write an `ownership.json` entry only to override it.
 
 ## `TODO.md` (template `assets/templates/TODO.md`)
 
-Every item: file:line where possible, what to confirm, never a secret value.
+Every item: file:line where possible, what to confirm, never a secret value. Keep the open items of earlier runs;
+remove one only after you checked that it is resolved.
 
 ## Citations, counts and package claims
 

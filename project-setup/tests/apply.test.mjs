@@ -750,14 +750,15 @@ test('should show a stable redacted review when preparing a mixed draft (R02/C2/
     { target: 'docs/b.md', action: 'create', diff: '--- /dev/null\n+++ "b/docs/b.md"\n@@ -0,0 +1,1 @@\n+B\n' },
   ]);
   assert.deepEqual(review.vault, [{ target: '.env.example', action: 'modify', classification: 'env-template',
-    before: [{ name: 'PORT', line: 1, valueState: 'non-placeholder' }],
-    after: [{ name: 'PORT', line: 1, valueState: 'non-placeholder' }, { name: 'X', line: 6, valueState: 'empty' }] }]);
+    unchanged: 1, added: [{ name: 'X', line: 6, valueState: 'empty' }], removed: [], newLines: [
+      { line: 4, text: '# --- Other ---' }, { line: 5, text: '# (optional, non-secret)' }, { line: 6, text: 'X=' }] }]);
   assert.equal(review.prepared, false);
   assert.equal(review.metadataOps, null);
   assert.equal(fs.existsSync(runFile(f, 'plan.json')), false);
   const hash = approved(f);
   const result = f.diff();
-  assert.deepEqual(success(result), { ...review, prepared: true, planSha256: hash, metadataOps: [], metadataRequests: null });
+  assert.deepEqual(success(result), { ...review, prepared: true, planSha256: hash, metadataOps: [], metadataRequests: null,
+    manifest: { target: '.ai/manifest.json', action: 'create' } });
   assert.doesNotMatch(JSON.stringify(result.json.vault), /3210/);
   assert.equal(f.get(todo), 'old\r\n');
   success(f.commit(hash));
@@ -1417,11 +1418,14 @@ test('should classify every assignment without returning values when reviewing a
   assert.doesNotMatch(report.stdout, /synthetic-marker|fixture:synthetic/);
   boundTemplate(f, lines.join('\r\n'), 'EMPTY=\nPLACE=<value>\nTOKEN=synthetic-marker\nPORT=3000\n');
   const [review] = success(f.diff()).vault;
-  assert.deepEqual(review.before, expected);
-  assert.deepEqual(review.after, [
+  const added = [
     { name: 'EMPTY', line: 1, valueState: 'empty' }, { name: 'PLACE', line: 2, valueState: 'placeholder' },
     { name: 'TOKEN', line: 3, valueState: 'possible-real-secret' }, { name: 'PORT', line: 4, valueState: 'non-placeholder' },
-  ]);
+  ];
+  const id = e => e.name + ' ' + e.valueState;
+  assert.deepEqual(review.added, added.filter(a => !expected.some(e => id(e) === id(a))));
+  assert.deepEqual(review.removed, expected.filter(e => !added.some(a => id(e) === id(a))));
+  assert.equal(review.unchanged + review.added.length, added.length);
 });
 
 test('should refuse a linked draft parent when reviewing or committing a prepared run (R02/C2/diff-safety)', t => {
@@ -1831,7 +1835,7 @@ test('should preserve a prepared transaction when VERSION becomes invalid (A6.5)
   success(run('lock', 'release'));
 });
 
-for (const version of ['5.0.0', '4.1.1-alpha.2', 'fixture_unreadable']) {
+for (const version of ['5.0.0', '4.2.1-alpha.2', 'fixture_unreadable']) {
   test(`should refuse before judging drafts when the manifest records ${version} (A6.5)`, t => {
     const f = started(t, { [index]: manifest({}, { skillVersion: version }) });
     const source = f.draft(todo, Buffer.from([255]));
@@ -1846,7 +1850,7 @@ for (const version of ['5.0.0', '4.1.1-alpha.2', 'fixture_unreadable']) {
   });
 }
 
-for (const version of [null, '3.99.0', '4.0.0', '4.1.0-rc.11', '4.1.0', '4.1.0+owner']) {
+for (const version of [null, '3.99.0', '4.0.0', '4.2.0-rc.11', '4.2.0', '4.2.0+owner']) {
   test(`should allow review and prepare when the recorded version is ${version ?? 'absent with no manifest'} (A6.5)`, t => {
     const f = started(t, version ? { [index]: manifest({}, { skillVersion: version }) } : {});
     f.draft(todo, 'new\n');
@@ -2597,4 +2601,56 @@ test('should allow exact controls, tools and ordinary names with internal dots o
   const hash = prepare(f);
   success(f.diff());
   success(f.commit(hash));
+});
+
+test('should show no value of a template line that is new in the review (4.2/new-lines)', t => {
+  const f = started(t, { '.env.example': 'PORT=3210\n' });
+  boundTemplate(f, 'PORT=3210\n', 'PORT=3210\nPORT=3210\n# TOKEN=synthetic-marker\n# note\nTOKEN=synthetic-marker\nNEXT=\n');
+  const r = f.diff();
+  const [review] = success(r).vault;
+  assert.deepEqual(review.newLines, [[2, '<not shown>'], [3, '<not shown>'], [4, '# note'], [5, '<not shown>'], [6, 'NEXT=']]
+    .map(([line, text]) => ({ line, text })));
+  assert.deepEqual(review.added.map(e => e.line), [2, 5, 6]);
+  assert.doesNotMatch(r.stdout, /synthetic-marker|3210/);
+  const lines = (before, after) => {
+    const g = started(t, { '.env.example': before });
+    boundTemplate(g, before, after);
+    const d = g.diff();
+    assert.doesNotMatch(d.stdout, /synthetic/);
+    return success(d).vault[0].newLines;
+  };
+  // Lines of a new quoted value, a URL with a password, and a change that is no pure insertion show no text.
+  assert.deepEqual(lines('A=\n', 'A=\nB="x\n# synthetic\nsynthetic64=\n"\n').map(l => l.text), Array(4).fill('<not shown>'));
+  assert.deepEqual(lines('A=\n', 'A=\n# postgres://u:synthetic@h/db\n'), [{ line: 2, text: '<not shown>' }]);
+  assert.deepEqual(lines('A=\nB=\n', 'A=\n# synthetic\n'), [{ line: 2, text: '<not shown>' }]);
+  // Unicode line ends shift no line number, and blank lines that a merge drops do not hide its new lines.
+  for (const eol of ['\u2028', '\u2029'])
+    assert.deepEqual(lines('A=\n', `A=\n# n${eol}B="x\n# synthetic\n"\n`).at(-2), { line: 4, text: '<not shown>' });
+  for (const before of ['', 'A=\n\n\n', '# project-setup:begin id=env-example\nA=\n\n# project-setup:end id=env-example\n']) {
+    const after = mergeTemplateText(before, [{ name: 'LIMIT', commentedOut: true, description: 'Limit' }]).text;
+    assert.deepEqual(lines(before, after).map(l => l.text),
+      ['# --- Other ---', '# Limit (optional, non-secret; an empty value breaks the application)', '# LIMIT=']);
+    for (const l of lines(before, after)) assert.equal(after.split('\n')[l.line - 1], l.text);
+  }
+  // The new line is found by its place, not by its text: the old value below holds the same line.
+  assert.deepEqual(lines('A=\nV="x\nFLAG=\n"\n', 'A=\nFLAG=\nV="x\nFLAG=\n"\n'), [{ line: 2, text: 'FLAG=' }]);
+});
+
+test('should say in prepare and diff what commit does with the manifest (4.2/manifest-action)', t => {
+  let f = started(t, {});
+  f.draft('docs/a.md', 'A\n');
+  assert.equal('manifest' in success(f.diff()), false); // unknown before prepare
+  for (const action of ['create', 'modify', 'unchanged', 'same bytes']) {
+    if (action !== 'create') {
+      f = started(t, { [index]: f.get(index), 'docs/a.md': 'A\n' });
+      // A new record; nothing at all; other content of a merged file, which has no hash in its record.
+      const [file, text] = { modify: ['docs/b.md', 'B\n'], unchanged: ['docs/a.md', 'A\n'], 'same bytes': ['docs/a.md', 'C\n'] }[action];
+      f.draft(file, text);
+    }
+    const plan = success(f.prepare());
+    const expected = { target: '.ai/manifest.json', action: action === 'same bytes' ? 'unchanged' : action };
+    assert.deepEqual(plan.manifest, expected);
+    assert.deepEqual(success(f.diff()).manifest, expected);
+    success(f.commit(plan.planSha256));
+  }
 });

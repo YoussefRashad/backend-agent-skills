@@ -18,7 +18,7 @@ import path from 'node:path';
 import {
   parseArgs, repoRoot, safeResolve, normalizeText, normalizedHash, detectEol, toPosix, loadEffectivePolicy,
   loadSecretSpec, isSecretPath, readJsonFile, ok, fail, validateRunId, secureDir, writeInRepo, readInRepo, assertNotSecretInput,
-  controlFile, isEntryPoint,
+  controlFile, isEntryPoint, SHIPPED, SKILL_DIR,
 } from './lib.mjs';
 
 const MARKER = /^\s*(?:<!--\s*|#\s*)project-setup:(begin|end)\s+id=([A-Za-z0-9._-]+)\s*(?:-->)?\s*$/;
@@ -142,6 +142,48 @@ export function upsertBlock(text, id, inner, style) {
   return eol === '\r\n' ? result.replace(/\n/g, '\r\n') : result;
 }
 
+
+/**
+ * Whether `inner` holds the text of `template`: every fixed part between {{PLACEHOLDERS}}, in order, from the first
+ * character to the last. A row that setup removed for this project counts as a difference.
+ */
+export function holdsTemplate(inner, template) {
+  const text = normalizeText(inner);
+  const parts = normalizeText(template).split(/\{\{[A-Z_]+\}\}/);
+  const last = parts.pop();
+  if (parts.length === 0) return text === last;
+  if (!text.startsWith(parts[0])) return false;
+  let at = parts[0].length;
+  for (const part of parts.slice(1)) {
+    const found = text.indexOf(part, at);
+    if (found === -1) return false;
+    at = found + part.length;
+  }
+  return text.length - last.length >= at && text.endsWith(last);
+}
+
+/**
+ * The installed text against what this version ships for it. 'same': equal. 'filled': every fixed part of the template is
+ * there, but old text beside a filled-in value would not show. 'differs'. null: this version ships nothing for it.
+ */
+function shippedState(rel, id, text) {
+  const asset = (...p) => fs.readFileSync(path.join(SKILL_DIR, ...p), 'utf8');
+  let template;
+  if (id === null) {
+    const source = SHIPPED.get(rel) ?? JSON.parse(asset('data', 'runtime-units.json')).units.find((u) => u.target === rel)?.source
+      ?? (/\/CLAUDE\.md$/.test(rel) ? 'assets/templates/nested-CLAUDE.md' : undefined);
+    template = source && asset(...source.split('/'));
+  } else if (rel === '.gitignore' && id === 'gitignore') template = asset('assets', 'templates', 'gitignore-block.txt');
+  else if (/(?:^|\/)(?:AGENTS|CLAUDE)\.md$/.test(rel)) {
+    // The `claude` block is in AGENTS.md when CLAUDE.md is a link to it. Setup drops "(imported above)" there.
+    const names = rel.includes('/') ? [`nested-${path.posix.basename(rel)}`] : [rel, 'CLAUDE.md'];
+    template = names.flatMap((name) => parseBlocks(asset('assets', 'templates', name)).blocks).find((b) => b.id === id)?.inner;
+    if (rel === 'AGENTS.md' && id === 'claude') template = template.replace(' (imported above)', '');
+  }
+  if (template === undefined) return null;
+  return !holdsTemplate(text, template) ? 'differs' : normalizeText(text) === normalizeText(template) ? 'same' : 'filled';
+}
+
 // ---------------------------------------------------------------- CLI ----
 if (isEntryPoint(import.meta.url)) {
   const args = parseArgs(process.argv.slice(2));
@@ -186,11 +228,13 @@ if (isEntryPoint(import.meta.url)) {
     else if (current === null) { ok({ file: rel, managed: true, deleted: true }); }
     else if (entry.ownership === 'full') {
       const now = normalizedHash(current);
-      ok({ file: rel, ownership: 'full', userModified: now !== entry.sha256 });
+      ok({ file: rel, ownership: 'full', userModified: now !== entry.sha256, shipped: shippedState(rel, null, current) });
     } else if (entry.ownership === 'blocks') {
       const { hashes, errors } = blockHashes(current);
+      const inner = new Map(parseBlocks(current).blocks.map((b) => [b.id, b.inner]));
       const report = Object.entries(entry.blocks || {}).map(([id, sha]) => ({
         id, state: hashes[id] === undefined ? 'removed-by-user' : hashes[id] === sha ? 'unchanged' : 'edited-by-user',
+        shipped: inner.has(id) ? shippedState(rel, id, inner.get(id)) : null,
       }));
       ok({ file: rel, ownership: 'blocks', markerErrors: errors, blocks: report });
     } else ok({ file: rel, ownership: entry.ownership, note: 'use the merge script report for key-level ownership' });

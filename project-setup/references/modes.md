@@ -68,7 +68,8 @@ block, drop the clause pointing at "Where to look".
 missing. Create `CLAUDE.md` as `@AGENTS.md` plus the `claude` block.
 
 **update.** Run `blocks.mjs drift --file <path>` for each `full` and `blocks` record. For `keys`, use
-the settings merge output. `merged` files are not tracked. Never open an environment template. Skip
+the settings merge output. `shipped: same` means that the text is this version's; `filled`: so are
+its fixed parts, check the filled-in values; `differs`: compare it with the shipped file; `null`: nothing is shipped for it. `merged` files are not tracked. Never open an environment template. Skip
 recorded tools that `data/runtime-units.json` lacks: never ask or restore.
 
 - Block `unchanged`, full file `userModified: false`: regenerate only if its source (code,
@@ -89,7 +90,8 @@ included.
 `.env.example`. Only in mode `update` with this skill's version recorded; otherwise the full run. The main
 session does it, not an agent. It reads only `references/report.md` and what these steps name:
 
-1. Check each name and its `required` and `secret` flags in the config code. Show them, ask about an unknown flag
+1. Check each name, its `required` and `secret` flags and whether an empty value breaks the application
+   (`commentedOut`) in the config code. Show them, with the question about tracked protected paths, ask about an unknown flag
    and wait for approval.
 2. `lock.mjs acquire`, `apply.mjs init`, `env-keys.mjs merge` (`SKILL.md`, Phase 1). Nothing added and
    no note resolved: Phase 5.

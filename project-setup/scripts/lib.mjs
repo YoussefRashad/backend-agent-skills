@@ -319,6 +319,17 @@ export function normalizedHash(text) {
   return sha256(normalizeText(text));
 }
 
+// Shipped files that setup installs as they are, each for its exact target. The runtime files come from the catalog.
+export const SHIPPED = new Map([
+  ['.ai/security-paths.json', 'data/secret-paths.json'],
+  ['.ai/agents/reviewer.md', 'assets/agents/reviewer.md'],
+  ['.ai/agents/docs-sync.md', 'assets/agents/docs-sync.md'],
+  ['.claude/agents/reviewer.md', 'assets/wrappers/claude-reviewer.md'],
+  ['.claude/agents/docs-sync.md', 'assets/wrappers/claude-docs-sync.md'],
+  ['.codex/agents/reviewer.toml', 'assets/wrappers/codex-reviewer.toml'],
+  ['.codex/agents/docs_sync.toml', 'assets/wrappers/codex-docs_sync.toml'],
+]);
+
 /** Hash of the exact bytes on disk; used for apply preconditions. null when missing. */
 export function rawFileHash(absPath) {
   try { return sha256(fs.readFileSync(absPath)); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
@@ -347,16 +358,36 @@ const ENV_QUOTED = /(['"`])((?:\\\1|(?!\1)[^])*)\1[^\S\n]*(?:#[^\n]*)?(?=\n|$)/y
  * A quote that never closes throws ENV_TEMPLATE_QUOTE, because nobody can tell its value from the names after it.
  * Pure: no filesystem, process or environment access.
  */
-export function classifyEnvTemplate(text) {
+export const classifyEnvTemplate = (text) => scanEnvTemplate(text).entries;
+
+/** The lines of a template as dotenv's own pattern starts them, so that every line number means the same line. Pure. */
+export const templateLines = (text) => text.replace(/\r\n?|[\u2028\u2029]/g, '\n').split('\n');
+
+/** The names whose value dotenv reads as empty, `NAME= # comment` included; its state stays the stricter one. Pure. */
+export const emptyEnvNames = (text) => scanEnvTemplate(text).empty;
+
+/** The names that a line like `# NAME=` holds commented out. Such a line inside a quoted value does not count. Pure. */
+export const commentedEnvNames = (text) => scanEnvTemplate(text).commented;
+
+/** The 1-based numbers of the lines that continue a quoted value: their text is never shown. Pure. */
+export const envValueLines = (text) => scanEnvTemplate(text).valueLines;
+
+function scanEnvTemplate(text) {
   if (typeof text !== 'string') throw Object.assign(new Error('ENV_TEMPLATE_TEXT: text must be a string'), { code: 'ENV_TEMPLATE_TEXT' });
-  text = text.replace(/\r\n?|[\u2028\u2029]/g, '\n'); // where dotenv's own pattern starts a line
+  const all = templateLines(text);
+  text = all.join('\n');
   const entries = [];
+  const commented = new Set();
+  const valueLines = new Set();
+  const empty = new Set();
   let offset = 0;
   let valueEnd = 0; // the end of the last multi-line value
-  text.split('\n').forEach((line, i) => {
+  all.forEach((line, i) => {
     const start = offset;
     offset += line.length + 1;
-    if (start < valueEnd) return;
+    if (start < valueEnd) { valueLines.add(i + 1); return; }
+    const off = line.match(/^\s*#[\s#]*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=/);
+    if (off) { commented.add(off[1]); return; }
     let multiline = null;
     ENV_QUOTE_START.lastIndex = start;
     if (ENV_QUOTE_START.test(text)) {
@@ -373,13 +404,14 @@ export function classifyEnvTemplate(text) {
     if (!m) return;
     const [, name, rawValue] = m;
     const value = multiline?.trim() ?? rawValue.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    if (value === '' || (multiline === null && /^(?:(['"`])\1)?\s*#/.test(rawValue))) empty.add(name);
     let state;
     if (ENV_PLACEHOLDER.test(value)) state = value === '' ? 'empty' : 'placeholder';
     else if (ENV_SECRETISH.test(name) || /:\/\/[^/\s]*:[^@\s]+@/.test(value)) state = 'possible-real-secret';
     else state = 'non-placeholder';
     entries.push({ name, line: i + 1, valueState: state });
   });
-  return entries;
+  return { entries, commented, valueLines, empty };
 }
 
 /**
