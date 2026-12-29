@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.3.1
+
+An update from 4.3.0 needs no manual step.
+
+- `env-keys.mjs` and the template review call `NAME=   # required` empty. Earlier versions took the comment for a value and could
+  report the name as a possible real secret. Text directly behind the `#`, a comment with 16 mixed letters and digits in a row, and a
+  URL with a password are still reported; a shorter secret, or a key split by other characters, inside a comment no longer is.
+
 ## 4.3.0
 
 An update from 4.2.0 needs no manual step.

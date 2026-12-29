@@ -346,6 +346,11 @@ export const TEMPLATE_RECORD = 'env-template.json';
 const ENV_SECRETISH = /(SECRET|TOKEN|PASSWORD|PASSWD|PASS$|PRIVATE|CREDENTIAL|API_?KEY|ACCESS_?KEY|_KEY$|DSN|SALT|SIGNING|CERT)/i;
 const ENV_PLACEHOLDER = /^(|<[^>]*>|changeme|change_me|xxx+|your[_-].*|example.*|placeholder|todo|redacted|\*+|""|'')$/i;
 
+// What is left of `NAME=   # required`: a comment and no value. Text right behind the `#` can be a value that somebody typed
+// (dotenv drops it), and a comment can hold a pasted key (16 letters and digits in a row, both kinds) or a URL with a
+// password: these keep the stricter state. A name like S3_BUCKET_NAME and a port in a URL are no key and no password.
+const ENV_NOTE = /^#+(?:\s(?!.*(?:(?=[A-Za-z0-9]{0,15}\d)(?=[A-Za-z0-9]{0,15}[A-Za-z])[A-Za-z0-9]{16}|:\/\/[^/?#\s:]{0,200}:[^/?#@\s]{1,200}@)).*)?$/;
+
 // A quoted value after `NAME=` (or dotenv's `NAME: `), also on a later line or under a name that is not reported. It ends where dotenv
 // ends it: at the next unescaped quote of the same kind with only a comment after it on that line.
 const ENV_QUOTE_START = /[^\S\n]*(?:export[^\S\n]+)?[\w.-]+(?:\s*=|:\s)\s*(?=['"`])/y;
@@ -363,7 +368,7 @@ export const classifyEnvTemplate = (text) => scanEnvTemplate(text).entries;
 /** The lines of a template as dotenv's own pattern starts them, so that every line number means the same line. Pure. */
 export const templateLines = (text) => text.replace(/\r\n?|[\u2028\u2029]/g, '\n').split('\n');
 
-/** The names whose value dotenv reads as empty, `NAME= # comment` included; its state stays the stricter one. Pure. */
+/** The names whose value dotenv reads as empty, `NAME= # comment` included; also when a doubtful comment gives it a stricter state. Pure. */
 export const emptyEnvNames = (text) => scanEnvTemplate(text).empty;
 
 /** The names that a line like `# NAME=` holds commented out. Such a line inside a quoted value does not count. Pure. */
@@ -403,7 +408,7 @@ function scanEnvTemplate(text) {
     const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.]*)(?:\s*=|:(?=\s|$))\s*([^\n]*)$/);
     if (!m) return;
     const [, name, rawValue] = m;
-    const value = multiline?.trim() ?? rawValue.replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
+    const value = multiline?.trim() ?? (ENV_NOTE.test(rawValue) ? '' : rawValue).replace(/\s+#.*$/, '').trim().replace(/^(['"])(.*)\1$/, '$2');
     if (value === '' || (multiline === null && /^(?:(['"`])\1)?\s*#/.test(rawValue))) empty.add(name);
     let state;
     if (ENV_PLACEHOLDER.test(value)) state = value === '' ? 'empty' : 'placeholder';

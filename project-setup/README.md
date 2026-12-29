@@ -1,8 +1,8 @@
-# project-setup 4.3.0 - skill source
+# project-setup 4.3.1 - skill source
 
 The single source of the shared Claude Code + Codex `project-setup` skill. Edit it here, never in an
 installed copy. RELEASE-NOTES-4.0.0.md says what breaks after 3.x, how to upgrade, what was measured and
-how to go back. CHANGELOG.md lists what 4.3.0 changed.
+how to go back. CHANGELOG.md lists what 4.3.1 changed.
 
 Secret-path controls work at the tool level. They are not an OS security boundary: on native Windows
 a subprocess started by an agent can still read secret files. Keep real secrets out of development
